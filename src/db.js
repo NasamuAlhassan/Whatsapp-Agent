@@ -8,9 +8,22 @@ const config = require('../config');
 
 let client = null;
 
+const TIMEOUT_MS = 20000;
+
+// Every request gets a deadline, so a stalled connection fails (and is retried)
+// instead of hanging whatever is waiting on it.
+function fetchWithTimeout(input, init = {}) {
+  const t = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = init.signal && AbortSignal.any ? AbortSignal.any([init.signal, t]) : t;
+  return fetch(input, { ...init, signal });
+}
+
 function makeClient() {
   if (config.DATABASE_URL) {
-    return createClient({ url: config.DATABASE_URL, authToken: config.DATABASE_AUTH_TOKEN || undefined });
+    // Turso over plain HTTPS requests rather than one long-lived WebSocket: each
+    // call stands alone, so a dropped connection costs one retry, not a stuck stream.
+    const url = config.DATABASE_URL.replace(/^libsql:\/\//, 'https://');
+    return createClient({ url, authToken: config.DATABASE_AUTH_TOKEN || undefined, fetch: fetchWithTimeout });
   }
   const dir = path.join(__dirname, '..', 'data');
   fs.mkdirSync(dir, { recursive: true });
@@ -91,18 +104,28 @@ function toObjects(rs) {
   });
 }
 
+// One retry for network failures (timeouts, resets). SQL errors are not retried.
+const transient = (err) => /timeout|abort|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|network|5\d\d/i.test(`${err && err.name} ${err && err.message} ${err && err.code}`);
+async function withRetry(fn) {
+  try { return await fn(); } catch (err) {
+    if (!transient(err)) throw err;
+    await new Promise((r) => setTimeout(r, 1500));
+    return fn();
+  }
+}
+
 async function run(sql, args = []) {
-  return client.execute({ sql, args });
+  return withRetry(() => client.execute({ sql, args }));
 }
 async function all(sql, args = []) {
-  return toObjects(await client.execute({ sql, args }));
+  return toObjects(await withRetry(() => client.execute({ sql, args })));
 }
 async function get(sql, args = []) {
   return (await all(sql, args))[0];
 }
 async function batch(statements) {
   // statements: [{ sql, args }]
-  return client.batch(statements, 'write');
+  return withRetry(() => client.batch(statements, 'write'));
 }
 
 async function getKV(k) {
