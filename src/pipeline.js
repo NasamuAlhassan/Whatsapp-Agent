@@ -70,15 +70,17 @@ async function handleMessage(m, download, { historical = false } = {}) {
     await store.setAnalysis(m.id, { relevant, category: cat });
 
     if (relevant) {
-      const ok = await telegram.sendAlert(m, assessment ? { ...assessment, category: cat } : { category: cat, summary: '' });
+      // Save the task first so the alert can carry a "Mark done" button for it.
+      let taskId = null;
+      if (assessment?.task) {
+        const { inserted, id } = await store.addTask({ ...assessment.task, sourceGroup: m.chatName, sourceSender: m.senderName });
+        if (inserted) { taskId = id; bus.toDashboard({ type: 'tasks_changed' }); }
+      }
+
+      const ok = await telegram.sendAlert(m, assessment ? { ...assessment, category: cat } : { category: cat, summary: '' }, { taskId });
       if (ok) await store.markAlerted(m.id);
       // Critical items also go out on the loud second channel (ntfy), if configured.
       if (ntfy.isCritical(m, assessment)) ntfy.notifyCritical(m, assessment).catch(() => {});
-
-      if (assessment?.task) {
-        const { inserted } = await store.addTask({ ...assessment.task, sourceGroup: m.chatName, sourceSender: m.senderName });
-        if (inserted) bus.toDashboard({ type: 'tasks_changed' });
-      }
       if (cat === 'opportunity' && assessment?.summary) {
         await store.addNews({ text: assessment.summary, category: 'Opportunity', sourceGroup: m.chatName });
       }
@@ -86,8 +88,7 @@ async function handleMessage(m, download, { historical = false } = {}) {
 
     // Documents are forwarded even when the AI is unsure — missing a PDF is the costly mistake.
     if (buf) {
-      const caption = `<b>${telegram.esc(m.chatName)}</b>\n<i>${telegram.esc(m.senderName)}</i>${m.body ? '\n' + telegram.esc(m.body.slice(0, 300)) : ''}`;
-      await telegram.sendFile(buf, m.fileName || 'document', caption);
+      await telegram.sendFile(buf, m.fileName || 'document', telegram.fileCaption(m));
     } else if (isDoc && !relevant) {
       // too big / download failed and no alert went out: still tell the user it exists
       await telegram.sendAlert(m, { category: 'document', summary: 'Document shared (could not forward the file)' });
