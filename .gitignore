@@ -1,8 +1,7 @@
 .env
 node_modules/
-.wwebjs_auth/
-.wwebjs_cache/
+data/
 *.db
+*.db-*
 *.sqlite
 .claude/
-.chat_cache.json
