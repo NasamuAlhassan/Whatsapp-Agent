@@ -17,7 +17,9 @@ const {
   downloadMediaMessage, getContentType, extractMessageContent, isJidGroup, Browsers,
 } = baileys;
 
-const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
+// Library warnings (decrypt failures, stuck acks, socket errors) go to the log; set
+// BAILEYS_LOG_LEVEL=silent to hide them.
+const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 const ts = () => new Date().toTimeString().slice(0, 8);
 
 let sock = null;
@@ -137,6 +139,7 @@ async function onMessages({ messages, type }) {
   // for the digest but never triggers instant alerts (avoids a flood right after linking).
   const historical = type !== 'notify';
   const cutoff = Date.now() - 48 * 3600000;
+  if (Date.now() - stats.bootAt < 3600000) console.log(`[${ts()}] [wa] batch: ${messages.length} (${type})`);
 
   for (const raw of messages) {
     try {
@@ -213,6 +216,7 @@ async function connect() {
   mine.ev.on('connection.update', async (u) => {
     if (mine !== sock) return;
     const { connection, lastDisconnect, qr } = u;
+    if (u.receivedPendingNotifications) console.log(`[${ts()}] [wa] caught up on messages received while offline`);
 
     if (qr) {
       try { state.qr = await QRCode.toDataURL(qr, { width: 512, margin: 2 }); } catch {}
