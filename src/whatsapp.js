@@ -135,11 +135,12 @@ async function ensureGroupName(jid) {
 
 async function onMessages({ messages, type }) {
   const myIds = new Set([sock?.user?.id, sock?.user?.lid].filter(Boolean).map((j) => baileys.jidNormalizedUser(j)));
-  // 'notify' = live or delivered-after-offline; 'append' = history sync. History is stored
-  // for the digest but never triggers instant alerts (avoids a flood right after linking).
-  const historical = type !== 'notify';
+  // 'notify' = live. 'append' = delivered after we were offline (restart, sleep) or old
+  // history. Anything from the last 12 hours still gets the full treatment (AI check
+  // and alert, marked as delayed) so downtime never swallows a deadline; older history
+  // is stored for the digest only, which avoids a flood right after linking.
+  const fresh = Date.now() - 12 * 3600000;
   const cutoff = Date.now() - 48 * 3600000;
-  if (Date.now() - stats.bootAt < 3600000) console.log(`[${ts()}] [wa] batch: ${messages.length} (${type})`);
 
   for (const raw of messages) {
     try {
@@ -164,6 +165,7 @@ async function onMessages({ messages, type }) {
       const download = m.msgType === 'document'
         ? () => downloadMediaMessage(raw, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
         : null;
+      const historical = type !== 'notify' && m.ts < fresh;
       pipeline.handleMessage(m, download, { historical }).catch((e) => console.error(`[${ts()}] [wa] pipeline: ${e.message}`));
     } catch (err) {
       console.error(`[${ts()}] [wa] message error: ${err.message}`);
@@ -295,6 +297,7 @@ async function destroy() {
   stopping = true;
   clearTimeout(reconnectTimer);
   try { sock?.end?.(undefined); } catch {}
+  try { await authCtl?.flush(); } catch {}
 }
 
 /** Unlink this device and show a fresh QR (dashboard "Re-link" button). */
