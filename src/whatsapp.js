@@ -231,12 +231,22 @@ async function connect() {
 
 function scheduleReconnect(ms) {
   clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => connect().catch((e) => { console.error(`[${ts()}] [wa] connect failed: ${e.message}`); scheduleReconnect(10000); }), ms);
+  reconnectTimer = setTimeout(() => connect().catch((e) => {
+    console.error(`[${ts()}] [wa] connect failed: ${e.message}`);
+    scheduleReconnect(Math.min(60000, 3000 * 2 ** attempts++));
+  }), ms);
 }
 
 async function start() {
   stopping = false;
-  await connect();
+  // A transient failure at boot (e.g. one failed database call) must not leave the
+  // agent permanently offline: retry with backoff instead of giving up.
+  try {
+    await connect();
+  } catch (err) {
+    console.error(`[${ts()}] [wa] start failed: ${err.message} — retrying`);
+    scheduleReconnect(Math.min(60000, 3000 * 2 ** attempts++));
+  }
 }
 
 async function destroy() {
