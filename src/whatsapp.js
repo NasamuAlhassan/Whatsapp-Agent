@@ -210,6 +210,32 @@ async function connect() {
   const mine = sock;
   let pairingRequested = false;
 
+  // Offline backlog. WhatsApp hands over messages queued while we were away in
+  // batches, one batch per <offline_batch> request, and only starts live delivery
+  // once the backlog is done (<ib><offline/>). Baileys asks for one batch of 100
+  // and never again, so any backlog over ~100 items (e.g. after the host slept)
+  // left the connection "open" but silent. Keep asking until WhatsApp says done.
+  let caughtUp = false;
+  let lastOfflineItemAt = Date.now();
+  let batchRequests = 0;
+  let offlineTimer = null;
+  const stopOfflinePump = () => { clearInterval(offlineTimer); offlineTimer = null; };
+  mine.ev.on('messages.upsert', ({ type }) => { if (type !== 'notify') lastOfflineItemAt = Date.now(); });
+  function startOfflinePump() {
+    stopOfflinePump();
+    offlineTimer = setInterval(async () => {
+      if (caughtUp || mine !== sock || stopping) return stopOfflinePump();
+      if (Date.now() - lastOfflineItemAt < 2500) return; // current batch still arriving
+      if (++batchRequests > 400) { console.error(`[${ts()}] [wa] offline backlog did not finish after 400 batches`); return stopOfflinePump(); }
+      try {
+        await mine.sendNode({ tag: 'ib', attrs: {}, content: [{ tag: 'offline_batch', attrs: { count: '100' } }] });
+        if (batchRequests === 1 || batchRequests % 10 === 0) console.log(`[${ts()}] [wa] fetching messages received while offline (batch ${batchRequests + 1})`);
+      } catch (err) {
+        console.error(`[${ts()}] [wa] offline batch request failed: ${err.message}`);
+      }
+    }, 3000);
+  }
+
   mine.ev.on('creds.update', () => authCtl.saveCreds().catch((e) => console.error(`[${ts()}] [wa] saveCreds: ${e.message}`)));
   mine.ev.on('messages.upsert', (u) => { if (mine === sock) onMessages(u); });
   mine.ev.on('groups.upsert', (gs) => gs.forEach((g) => { groupNames.set(g.id, g.subject); store.upsertGroup(g.id, g.subject).catch(() => {}); }));
@@ -218,7 +244,11 @@ async function connect() {
   mine.ev.on('connection.update', async (u) => {
     if (mine !== sock) return;
     const { connection, lastDisconnect, qr } = u;
-    if (u.receivedPendingNotifications) console.log(`[${ts()}] [wa] caught up on messages received while offline`);
+    if (u.receivedPendingNotifications) {
+      if (!caughtUp) console.log(`[${ts()}] [wa] caught up on messages received while offline${batchRequests ? ` (${batchRequests + 1} batches)` : ''}; live delivery on`);
+      caughtUp = true;
+      stopOfflinePump();
+    }
 
     if (qr) {
       try { state.qr = await QRCode.toDataURL(qr, { width: 512, margin: 2 }); } catch {}
@@ -245,9 +275,11 @@ async function connect() {
       telegram.setConnected(true);
       emitStatus();
       refreshGroups();
+      if (!caughtUp) startOfflinePump();
     }
 
     if (connection === 'close') {
+      stopOfflinePump();
       state.connected = false;
       telegram.setConnected(false);
       emitStatus();
