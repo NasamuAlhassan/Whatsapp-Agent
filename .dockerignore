@@ -1,9 +1,6 @@
 node_modules
+data
 .env
-.wwebjs_auth
-.wwebjs_cache
-agent.db
-*.db
-*.sqlite
 .git
-.claude
+.github
+*.md

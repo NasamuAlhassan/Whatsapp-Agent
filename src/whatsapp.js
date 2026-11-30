@@ -1,257 +1,253 @@
-const { Client, LocalAuth } = require('whatsapp-web.js');
-const qrcode = require('qrcode-terminal');
+// WhatsApp connection via Baileys (WebSocket protocol — no browser, ~100 MB RAM).
+// READ-ONLY by design: the agent never sends anything to WhatsApp, and DMs are ignored
+// entirely. Only group messages enter the pipeline.
+const baileys = require('@whiskeysockets/baileys');
+const pino = require('pino');
 const QRCode = require('qrcode');
-const database = require('./database');
-const buffer = require('./buffer');
-const analyzer = require('./analyzer');
+const config = require('../config');
+const { useDbAuthState } = require('./authstore');
+const pipeline = require('./pipeline');
+const store = require('./store');
+const bus = require('./bus');
+const telegram = require('./telegram');
 
-const MAX_RETRIES = 5;
-let retryCount = 0;
-let suppressLogs = false;
+const makeWASocket = baileys.default;
+const {
+  DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore,
+  downloadMediaMessage, getContentType, extractMessageContent, isJidGroup, Browsers,
+} = baileys;
 
-function ts() { return new Date().toTimeString().slice(0, 8); }
-function log(...args) { if (!suppressLogs) console.log(...args); }
+const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'silent' });
+const ts = () => new Date().toTimeString().slice(0, 8);
 
-const client = new Client({
-  authStrategy: new LocalAuth({
-    dataPath: process.env.WWEBJS_AUTH_PATH || '.wwebjs_auth',
-  }),
-  puppeteer: {
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-accelerated-2d-canvas',
-      '--no-first-run',
-      '--no-zygote',
-      '--disable-gpu',
-    ],
-  },
-});
+let sock = null;
+let authCtl = null;
+let stopping = false;
+let reconnectTimer = null;
+let attempts = 0;
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+const state = { connected: false, qr: null, pairingCode: null, user: null, groups: 0 };
+const groupNames = new Map(); // jid → subject
 
-function msgPreview(msg) {
-  if (!msg) return '';
-  const t = msg.type;
-  if (t === 'image')    return '📷 Photo';
-  if (t === 'video')    return '🎥 Video';
-  if (t === 'audio' || t === 'ptt') return '🎵 Audio';
-  if (t === 'document') return '📄 Document';
-  if (t === 'sticker')  return '🌟 Sticker';
-  if (t === 'location') return '📍 Location';
-  return msg.body || '';
+const emitStatus = () => bus.toDashboard({ type: 'status', data: publicState() });
+function publicState() {
+  return { connected: state.connected, hasQR: !!state.qr, user: state.user, groups: state.groups };
+}
+function getState() { return { ...publicState(), qr: state.qr, pairingCode: state.pairingCode }; }
+
+// ── Message normalisation ────────────────────────────────────────────────────
+
+function toMs(t) {
+  const n = Number(t && t.toString ? t.toString() : t);
+  return Number.isFinite(n) && n > 0 ? n * 1000 : Date.now();
 }
 
-// ── QR ───────────────────────────────────────────────────────────────────────
+function parse(raw, myIds) {
+  const jid = raw.key.remoteJid;
+  if (!jid || !isJidGroup(jid) || raw.key.fromMe || !raw.message) return null;
 
-client.on('qr', async (qr) => {
-  console.clear();
-  console.log('📱 QR ready — scan in the dashboard or here:\n');
-  qrcode.generate(qr, { small: true });
+  const content = extractMessageContent(raw.message);
+  if (!content) return null;
+  const type = getContentType(content);
+  const c = content[type] || {};
 
-  try {
-    const dataUrl = await QRCode.toDataURL(qr, { width: 512, margin: 2 });
-    const server = require('./server');
-    server.broadcast({ type: 'qr', data: dataUrl });
-  } catch (err) {
-    console.error('[whatsapp] QR broadcast error:', err.message);
+  let body = '';
+  let msgType = 'chat';
+  let fileName = null;
+  let fileSize = null;
+
+  switch (type) {
+    case 'conversation': body = content.conversation; break;
+    case 'extendedTextMessage': body = c.text || ''; break;
+    case 'imageMessage': body = c.caption || ''; msgType = 'image'; break;
+    case 'videoMessage': body = c.caption || ''; msgType = 'video'; break;
+    case 'documentMessage':
+      body = c.caption || ''; msgType = 'document';
+      fileName = c.fileName || c.title || 'document';
+      fileSize = Number(c.fileLength?.toString?.() ?? c.fileLength) || null;
+      break;
+    case 'pollCreationMessage': case 'pollCreationMessageV3':
+      body = `Poll: ${c.name || ''} ${(c.options || []).map((o) => o.optionName).join(' / ')}`; msgType = 'poll'; break;
+    case 'audioMessage': case 'stickerMessage': case 'reactionMessage':
+    case 'protocolMessage': case 'senderKeyDistributionMessage':
+    default:
+      return null;
   }
+  body = (body || '').trim();
+  if (!body && msgType !== 'document') return null; // captionless photos/videos: nothing to read
 
-  suppressLogs = true;
-  setTimeout(() => { suppressLogs = false; }, 3000);
-});
+  const mentioned = c.contextInfo?.mentionedJid || [];
+  const mentionsMe =
+    mentioned.some((j) => myIds.has(baileys.jidNormalizedUser(j))) ||
+    (config.USER_PHONE && body.replace(/\D/g, '').includes(config.USER_PHONE)) ||
+    (config.USER_NAME !== 'User' && body.toLowerCase().includes(config.USER_NAME.toLowerCase()));
 
-// ── Authenticated (QR scanned, server verifying) ──────────────────────────────
+  const senderJid = raw.key.participantAlt || raw.key.participant || '';
+  const senderName = raw.pushName || senderJid.split('@')[0] || 'Unknown';
 
-client.on('authenticated', () => {
-  suppressLogs = false;
-  console.log(`[${ts()}] 🔐 WhatsApp authenticated — syncing chats...`);
+  return {
+    id: `${jid}:${raw.key.id}`,
+    chatId: jid,
+    chatName: groupNames.get(jid) || jid.split('@')[0],
+    senderName,
+    senderId: senderJid,
+    body, msgType, fileName, fileSize,
+    ts: toMs(raw.messageTimestamp),
+    mentionsMe: !!mentionsMe,
+  };
+}
+
+async function ensureGroupName(jid) {
+  if (groupNames.has(jid)) return;
   try {
-    const server = require('./server');
-    server.broadcast({ type: 'authenticated' });
-  } catch {}
-});
+    const meta = await sock.groupMetadata(jid);
+    groupNames.set(jid, meta.subject || jid);
+    await store.upsertGroup(jid, meta.subject);
+  } catch {
+    groupNames.set(jid, jid.split('@')[0]);
+  }
+}
 
-// ── Auth failure ──────────────────────────────────────────────────────────────
+async function onMessages({ messages, type }) {
+  const myIds = new Set([sock?.user?.id, sock?.user?.lid].filter(Boolean).map((j) => baileys.jidNormalizedUser(j)));
+  // 'notify' = live or delivered-after-offline; 'append' = history sync. History is stored
+  // for the digest but never triggers instant alerts (avoids a flood right after linking).
+  const historical = type !== 'notify';
+  const cutoff = Date.now() - 48 * 3600000;
 
-client.on('auth_failure', (msg) => {
-  console.error(`[${ts()}] ❌ Auth failed: ${msg}`);
-  try {
-    const server = require('./server');
-    server.broadcast({ type: 'auth_failure', data: String(msg) });
-  } catch {}
-});
-
-// ── Ready ────────────────────────────────────────────────────────────────────
-
-client.on('ready', async () => {
-  retryCount = 0;
-  suppressLogs = false;
-  console.log(`[${ts()}] ✅ WhatsApp connected`);
-
-  const server = require('./server');
-  server.broadcast({ type: 'status', data: { connected: true } });
-  server.broadcast({ type: 'qr_done' });
-  setTimeout(() => server.broadcast({ type: 'status', data: { connected: true } }), 2000);
-
-  const telegram = require('./telegram');
-  telegram.setConnected(true);
-
-  // Load and broadcast chats as soon as WhatsApp is ready, then kick off first AI digest
-  setTimeout(async () => {
-    await broadcastChats();
-    setTimeout(() => buffer.runDigestNow(), 8000);
-  }, 1000);
-});
-
-// ── New message ───────────────────────────────────────────────────────────────
-
-client.on('message', async (msg) => {
-  try {
-    let chatName = '';
-    let isGroup = false;
-    let isChannel = false;
-    let chatId = '';
-
+  for (const raw of messages) {
     try {
-      const chat = await msg.getChat();
-      chatName  = chat.name || chat.id.user || 'Unknown';
-      isGroup   = chat.isGroup;
-      isChannel = chat.isChannel || false;
-      chatId    = chat.id._serialized;
-    } catch {
-      chatName = msg.from || 'Unknown';
-      chatId   = msg.from || '';
+      if (!raw.key?.remoteJid || !isJidGroup(raw.key.remoteJid)) continue;
+      await ensureGroupName(raw.key.remoteJid);
+      const m = parse(raw, myIds);
+      if (!m || m.ts < cutoff) continue;
+      const download = m.msgType === 'document'
+        ? () => downloadMediaMessage(raw, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+        : null;
+      pipeline.handleMessage(m, download, { historical }).catch((e) => console.error(`[${ts()}] [wa] pipeline: ${e.message}`));
+    } catch (err) {
+      console.error(`[${ts()}] [wa] message error: ${err.message}`);
+    }
+  }
+}
+
+async function refreshGroups() {
+  try {
+    const all = await sock.groupFetchAllParticipating();
+    const list = Object.values(all);
+    for (const g of list) {
+      groupNames.set(g.id, g.subject);
+      await store.upsertGroup(g.id, g.subject);
+    }
+    state.groups = list.length;
+    console.log(`[${ts()}] [wa] watching ${list.length} groups`);
+    emitStatus();
+    bus.toDashboard({ type: 'groups_changed' });
+  } catch (err) {
+    console.error(`[${ts()}] [wa] group list failed: ${err.message}`);
+  }
+}
+
+// ── Connection lifecycle ─────────────────────────────────────────────────────
+
+async function connect() {
+  if (stopping) return;
+  authCtl = authCtl || (await useDbAuthState());
+  let version;
+  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* use bundled default */ }
+
+  sock = makeWASocket({
+    version,
+    logger,
+    auth: { creds: authCtl.state.creds, keys: makeCacheableSignalKeyStore(authCtl.state.keys, logger) },
+    browser: Browsers.ubuntu('Chrome'),
+    syncFullHistory: false,
+    markOnlineOnConnect: false, // don't suppress phone notifications
+    generateHighQualityLinkPreview: false,
+  });
+  const mine = sock;
+  let pairingRequested = false;
+
+  mine.ev.on('creds.update', () => authCtl.saveCreds().catch((e) => console.error(`[${ts()}] [wa] saveCreds: ${e.message}`)));
+  mine.ev.on('messages.upsert', (u) => { if (mine === sock) onMessages(u); });
+  mine.ev.on('groups.upsert', (gs) => gs.forEach((g) => { groupNames.set(g.id, g.subject); store.upsertGroup(g.id, g.subject).catch(() => {}); }));
+  mine.ev.on('groups.update', (us) => us.forEach((g) => { if (g.id && g.subject) { groupNames.set(g.id, g.subject); store.upsertGroup(g.id, g.subject).catch(() => {}); } }));
+
+  mine.ev.on('connection.update', async (u) => {
+    if (mine !== sock) return;
+    const { connection, lastDisconnect, qr } = u;
+
+    if (qr) {
+      try { state.qr = await QRCode.toDataURL(qr, { width: 512, margin: 2 }); } catch {}
+      emitStatus();
+      bus.toDashboard({ type: 'qr' });
+      console.log(`[${ts()}] [wa] waiting for you to link WhatsApp — open the dashboard`);
+      if (config.USER_PHONE && !pairingRequested && !authCtl.state.creds.registered) {
+        pairingRequested = true;
+        try {
+          const code = await mine.requestPairingCode(config.USER_PHONE);
+          state.pairingCode = code;
+          console.log(`[${ts()}] [wa] pairing code: ${code}`);
+          bus.toDashboard({ type: 'qr' });
+        } catch (err) { console.error(`[${ts()}] [wa] pairing code failed: ${err.message}`); }
+      }
     }
 
-    const message = {
-      id:           msg.id._serialized || String(Date.now()),
-      body:         msg.body || '',
-      senderName:   msg._data?.notifyName || msg.author || msg.from || 'Unknown',
-      senderNumber: msg.from || '',
-      chatName,
-      chatId,
-      isGroup,
-      isChannel,
-      fromMe:       false,
-      mentionedIds: msg.mentionedIds || [],
-      hasQuotedMsg: msg.hasQuotedMsg || false,
-      timestamp:    msg.timestamp ? msg.timestamp * 1000 : Date.now(),
-      type:         msg.type || 'chat',
-    };
+    if (connection === 'open') {
+      attempts = 0;
+      state.connected = true; state.qr = null; state.pairingCode = null;
+      state.user = (mine.user?.id || '').split(':')[0].split('@')[0] || null;
+      console.log(`[${ts()}] [wa] ✅ connected`);
+      telegram.setConnected(true);
+      emitStatus();
+      refreshGroups();
+    }
 
-    database.saveMessage(message);
-    buffer.addMessage(message);
-    analyzer.classifyUrgency(message).catch((err) =>
-      console.error(`[${ts()}] [whatsapp] classifyUrgency error: ${err.message}`)
-    );
+    if (connection === 'close') {
+      state.connected = false;
+      telegram.setConnected(false);
+      emitStatus();
+      const code = lastDisconnect?.error?.output?.statusCode;
+      console.log(`[${ts()}] [wa] closed (${code ?? 'unknown'})`);
+      mine.ev.removeAllListeners();
+      if (stopping) return;
 
-    const server = require('./server');
-    server.broadcast({ type: 'message', data: message });
-  } catch (err) {
-    console.error(`[${ts()}] [whatsapp] message handler error: ${err.message}`);
-  }
-});
-
-// ── Disconnect ────────────────────────────────────────────────────────────────
-
-client.on('disconnected', async (reason) => {
-  console.log(`[${ts()}] [whatsapp] Disconnected: ${reason}`);
-
-  const server = require('./server');
-  server.broadcast({ type: 'status', data: { connected: false } });
-
-  const telegram = require('./telegram');
-  telegram.setConnected(false);
-
-  if (retryCount >= MAX_RETRIES) {
-    console.error(`[${ts()}] [whatsapp] Max reconnect attempts reached. Stopping.`);
-    return;
-  }
-
-  retryCount++;
-  console.log(`[${ts()}] [whatsapp] Reconnect attempt ${retryCount}/${MAX_RETRIES} in 5s…`);
-  setTimeout(async () => {
-    try { await client.initialize(); }
-    catch (err) { console.error(`[${ts()}] [whatsapp] Reconnect failed: ${err.message}`); }
-  }, 5000);
-});
-
-// ── Chat helpers (exported) ───────────────────────────────────────────────────
-
-async function broadcastChats() {
-  try {
-    const server = require('./server');
-    const chats = await client.getChats();
-    const chatData = chats.slice(0, 40).map(c => ({
-      id:          c.id._serialized,
-      name:        c.name || c.id.user || 'Unknown',
-      isGroup:     c.isGroup || false,
-      isChannel:   c.isChannel || false,
-      unreadCount: c.unreadCount || 0,
-      timestamp:   c.timestamp ? c.timestamp * 1000 : 0,
-      lastMessage: c.lastMessage ? {
-        body:      msgPreview(c.lastMessage),
-        timestamp: c.lastMessage.timestamp ? c.lastMessage.timestamp * 1000 : 0,
-        fromMe:    c.lastMessage.fromMe || false,
-      } : null,
-    }));
-    chatData.sort((a, b) => b.timestamp - a.timestamp);
-    server.broadcast({ type: 'chats', data: chatData });
-    console.log(`[${ts()}] 📋 Broadcast ${chatData.length} chats to dashboard`);
-  } catch (err) {
-    console.error(`[${ts()}] [whatsapp] broadcastChats error: ${err.message}`);
-  }
+      if (code === DisconnectReason.loggedOut) {
+        console.log(`[${ts()}] [wa] logged out from the phone — clearing session, new QR coming`);
+        await authCtl.clear().catch(() => {});
+        authCtl = null;
+        state.user = null;
+        return scheduleReconnect(1000);
+      }
+      if (code === DisconnectReason.connectionReplaced) {
+        console.error(`[${ts()}] [wa] session opened somewhere else (another copy of this app running?). Not reconnecting; restart when ready.`);
+        telegram.sendHtml('⚠️ WhatsApp session was replaced by another login. Another copy of the agent may be running.', { silent: false }).catch(() => {});
+        return;
+      }
+      scheduleReconnect(code === DisconnectReason.restartRequired ? 500 : Math.min(60000, 2000 * 2 ** attempts++));
+    }
+  });
 }
 
-async function getChats() {
-  const chats = await client.getChats();
-  return chats.slice(0, 40).map(c => ({
-    id:          c.id._serialized,
-    name:        c.name || c.id.user || 'Unknown',
-    isGroup:     c.isGroup || false,
-    isChannel:   c.isChannel || false,
-    unreadCount: c.unreadCount || 0,
-    timestamp:   c.timestamp ? c.timestamp * 1000 : 0,
-    lastMessage: c.lastMessage ? {
-      body:      msgPreview(c.lastMessage),
-      timestamp: c.lastMessage.timestamp ? c.lastMessage.timestamp * 1000 : 0,
-      fromMe:    c.lastMessage.fromMe || false,
-    } : null,
-  })).sort((a, b) => b.timestamp - a.timestamp);
+function scheduleReconnect(ms) {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => connect().catch((e) => { console.error(`[${ts()}] [wa] connect failed: ${e.message}`); scheduleReconnect(10000); }), ms);
 }
-
-async function getChatMessages(chatId, limit = 50) {
-  const chat = await client.getChatById(chatId);
-  const messages = await chat.fetchMessages({ limit });
-  return messages.map(m => ({
-    id:         m.id._serialized,
-    body:       msgPreview(m),
-    fromMe:     m.fromMe || false,
-    senderName: m.fromMe ? 'You' : (m._data?.notifyName || m.author?.split('@')[0] || 'Unknown'),
-    timestamp:  m.timestamp ? m.timestamp * 1000 : Date.now(),
-    type:       m.type || 'chat',
-  }));
-}
-
-// ── Lifecycle ─────────────────────────────────────────────────────────────────
 
 async function start() {
-  try { await client.initialize(); }
-  catch (err) {
-    console.error(`[${ts()}] [whatsapp] initialize failed: ${err.message}`);
-    throw err;
-  }
+  stopping = false;
+  await connect();
 }
 
 async function destroy() {
-  try { await client.destroy(); } catch {}
+  stopping = true;
+  clearTimeout(reconnectTimer);
+  try { sock?.end?.(undefined); } catch {}
 }
 
-async function sendMessage(chatId, text) {
-  return await client.sendMessage(chatId, text);
+/** Unlink this device and show a fresh QR (dashboard "Re-link" button). */
+async function relink() {
+  try { await sock?.logout(); } catch {}
 }
 
-module.exports = { start, destroy, getChats, getChatMessages, broadcastChats, sendMessage };
+module.exports = { start, destroy, relink, getState };

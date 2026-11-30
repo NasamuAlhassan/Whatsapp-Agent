@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: wa-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - { key: DASHBOARD_PASSWORD, sync: false }
+      - { key: GROQ_API_KEY, sync: false }
+      - { key: TELEGRAM_BOT_TOKEN, sync: false }
+      - { key: TELEGRAM_CHAT_ID, sync: false }
+      - { key: DATABASE_URL, sync: false }
+      - { key: DATABASE_AUTH_TOKEN, sync: false }
+      - { key: USER_NAME, sync: false }
+      - { key: USER_BIO, sync: false }
+      - { key: USER_PHONE, sync: false }
+      - { key: DIGEST_INTERVAL_MINUTES, value: "60" }

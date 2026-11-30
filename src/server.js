@@ -1,188 +1,191 @@
-const http    = require('http');
-const path    = require('path');
-const fs      = require('fs');
+// HTTP + WebSocket for the dashboard. Everything except /healthz requires a login.
+// Read-only toward WhatsApp: there is deliberately no "send message" endpoint.
+const http = require('http');
+const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const WebSocket = require('ws');
-const config  = require('../config');
-const database = require('./database');
+const config = require('../config');
+const store = require('./store');
+const bus = require('./bus');
 
-const CHAT_CACHE_PATH = path.join(__dirname, '..', '.chat_cache.json');
-
-const app    = express();
+const ts = () => new Date().toTimeString().slice(0, 8);
+const app = express();
 const server = http.createServer(app);
-const wss    = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ noServer: true });
 
-app.use(express.json());
-
-// ── Auth ──────────────────────────────────────────────────────────────────────
-
-function basicAuth(req, res, next) {
-  if (!config.DASHBOARD_PASSWORD) return next();
-  const authHeader = req.headers['authorization'] || '';
-  if (!authHeader.startsWith('Basic ')) {
-    res.set('WWW-Authenticate', 'Basic realm="WA Agent"');
-    return res.status(401).send('Unauthorized');
-  }
-  const [, pass] = Buffer.from(authHeader.slice(6), 'base64').toString().split(':');
-  if (pass !== config.DASHBOARD_PASSWORD) {
-    res.set('WWW-Authenticate', 'Basic realm="WA Agent"');
-    return res.status(401).send('Unauthorized');
-  }
+app.disable('x-powered-by');
+app.use(express.json({ limit: '20kb' }));
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'",
+  });
   next();
+});
+
+// ── Auth: signed session cookie ──────────────────────────────────────────────
+
+const AUTH_ON = !!config.DASHBOARD_PASSWORD;
+const SECRET = config.SESSION_SECRET || crypto.createHash('sha256').update('wa-agent|' + config.DASHBOARD_PASSWORD).digest('hex');
+const COOKIE = 'wa_session';
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+
+const sign = (v) => crypto.createHmac('sha256', SECRET).update(v).digest('base64url');
+const safeEq = (a, b) => {
+  const ba = Buffer.from(String(a)); const bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+};
+function makeToken() {
+  const exp = String(Date.now() + SESSION_MS);
+  return `${exp}.${sign(exp)}`;
+}
+function validToken(tok) {
+  if (!tok) return false;
+  const [exp, sig] = String(tok).split('.');
+  return !!exp && !!sig && safeEq(sig, sign(exp)) && Number(exp) > Date.now();
+}
+function cookieFrom(req) {
+  const m = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function authed(req) { return !AUTH_ON || validToken(cookieFrom(req)); }
+
+function requireAuth(req, res, next) {
+  if (authed(req)) return next();
+  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'unauthorized' });
+  return res.redirect('/login');
 }
 
-// ── Static ────────────────────────────────────────────────────────────────────
+// brute-force brake: 8 failures / 10 min / IP
+const fails = new Map();
+function tooMany(ip) {
+  const f = (fails.get(ip) || []).filter((t) => Date.now() - t < 600000);
+  fails.set(ip, f);
+  return f.length >= 8;
+}
 
-app.get('/', basicAuth, (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+app.get('/healthz', (req, res) => res.type('text').send('ok'));
+
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'login.html')));
+app.post('/login', (req, res) => {
+  const ip = req.ip;
+  if (tooMany(ip)) return res.status(429).json({ error: 'Too many attempts. Try again later.' });
+  const pw = String((req.body && req.body.password) || '');
+  if (!AUTH_ON || safeEq(pw, config.DASHBOARD_PASSWORD)) {
+    const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.set('Set-Cookie', `${COOKIE}=${encodeURIComponent(makeToken())}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${secure ? '; Secure' : ''}`);
+    return res.json({ ok: true });
+  }
+  fails.get(ip).push(Date.now());
+  res.status(401).json({ error: 'Wrong password' });
+});
+app.post('/logout', (req, res) => {
+  res.set('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+  res.json({ ok: true });
 });
 
-// ── State ─────────────────────────────────────────────────────────────────────
+// ── Pages & API ──────────────────────────────────────────────────────────────
 
-let waConnected    = false;
-let lastDigestTime = null;
-let cachedQR       = null;   // Latest QR data URL — replayed to late-connecting browsers
+app.get('/', requireAuth, (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
-// Load chat list from disk so returning users see chats instantly on page load
-let cachedChats = null;
-try {
-  cachedChats = JSON.parse(fs.readFileSync(CHAT_CACHE_PATH, 'utf8'));
-  console.log(`[${new Date().toTimeString().slice(0,8)}] [server] Loaded ${cachedChats.length} cached chats from disk`);
-} catch { /* first run, no cache yet */ }
+const wrap = (fn) => async (req, res) => {
+  try { res.json(await fn(req)); }
+  catch (err) { console.error(`[${ts()}] [server] ${req.method} ${req.path}: ${err.message}`); res.status(500).json({ error: 'Something went wrong' }); }
+};
 
-// ── API: Status ───────────────────────────────────────────────────────────────
+app.get('/api/status', requireAuth, wrap(async () => {
+  const wa = require('./whatsapp').getState();
+  const telegram = require('./telegram');
+  return {
+    ...wa, qr: undefined, pairingCode: undefined,
+    telegram: telegram.enabled,
+    messagesToday: await store.messageCountToday(),
+    digestEveryMinutes: config.DIGEST_INTERVAL_MINUTES,
+    userName: config.USER_NAME,
+  };
+}));
+app.get('/api/link', requireAuth, wrap(async () => {
+  const s = require('./whatsapp').getState();
+  return { connected: s.connected, qr: s.qr, pairingCode: s.pairingCode };
+}));
 
-app.get('/api/status', basicAuth, (req, res) => {
-  try {
-    const intervalMs  = config.DIGEST_INTERVAL_MINUTES * 60 * 1000;
-    const nextDigest  = lastDigestTime
-      ? new Date(lastDigestTime + intervalMs).toLocaleTimeString()
-      : new Date(Date.now() + intervalMs).toLocaleTimeString();
-    res.json({
-      connected:        waConnected,
-      lastDigest:       lastDigestTime ? new Date(lastDigestTime).toLocaleTimeString() : null,
-      messageCountToday: database.getMessageCountToday(),
-      nextDigest,
-      userName:         config.USER_NAME,
-    });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+app.get('/api/messages', requireAuth, wrap(async (req) =>
+  store.recentMessages(Math.min(300, parseInt(req.query.limit, 10) || 100), { relevantOnly: req.query.relevant === '1' })));
+app.get('/api/summaries', requireAuth, wrap(async () => store.getSummaries(40)));
+app.get('/api/news', requireAuth, wrap(async () => store.getNews(40)));
+app.get('/api/tasks', requireAuth, wrap(async (req) => store.getTasks({ onlyOpen: req.query.open === '1' })));
+app.post('/api/tasks/:id/done', requireAuth, wrap(async (req) => {
+  await store.setTaskCompleted(parseInt(req.params.id, 10), req.body?.done !== false);
+  return { ok: true };
+}));
+
+app.get('/api/groups', requireAuth, wrap(async () => store.listGroups()));
+app.post('/api/groups/:id', requireAuth, wrap(async (req) => {
+  const id = decodeURIComponent(req.params.id);
+  if (typeof req.body?.muted === 'boolean') await store.setGroupFlag(id, 'muted', req.body.muted);
+  if (typeof req.body?.pinned === 'boolean') await store.setGroupFlag(id, 'pinned', req.body.pinned);
+  return { ok: true };
+}));
+
+app.post('/api/ask', requireAuth, wrap(async (req) => {
+  const q = String(req.body?.question || '').trim();
+  if (!q) return { answer: 'Ask me something about your groups.' };
+  const analyzer = require('./analyzer');
+  return { answer: await analyzer.askQuestion(q, await store.messagesForQuestion()) };
+}));
+app.post('/api/digest/run', requireAuth, wrap(async () => {
+  require('./digest').runDigest({ force: true });
+  return { ok: true };
+}));
+app.post('/api/relink', requireAuth, wrap(async () => { await require('./whatsapp').relink(); return { ok: true }; }));
+
+// ── WebSocket (cookie-authenticated at upgrade) ──────────────────────────────
+
+server.on('upgrade', (req, socket, head) => {
+  // Same-origin only: stops other sites from opening a socket with the user's cookie.
+  const origin = req.headers.origin;
+  if (origin && new URL(origin).host !== req.headers.host) { socket.destroy(); return; }
+  if (!authed(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 });
-
-// ── API: Chats ────────────────────────────────────────────────────────────────
-
-app.get('/api/chats', basicAuth, async (req, res) => {
-  try {
-    const wa = require('./whatsapp');
-    const chats = await wa.getChats();
-    res.json(chats);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/chats/:chatId/messages', basicAuth, async (req, res) => {
-  try {
-    const wa = require('./whatsapp');
-    const messages = await wa.getChatMessages(decodeURIComponent(req.params.chatId));
-    res.json(messages);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/chats/:chatId/send', basicAuth, async (req, res) => {
-  try {
-    const { text } = req.body;
-    if (!text || !text.trim()) return res.status(400).json({ error: 'text required' });
-    const wa = require('./whatsapp');
-    await wa.sendMessage(decodeURIComponent(req.params.chatId), text.trim());
-    res.json({ success: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ── API: Data ─────────────────────────────────────────────────────────────────
-
-app.get('/api/summaries', basicAuth, (req, res) => {
-  try { res.json(database.getSummaries(20)); }
-  catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/tasks', basicAuth, (req, res) => {
-  try {
-    const onlyIncomplete = req.query.incomplete === 'true';
-    res.json(database.getTasks(onlyIncomplete));
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/news', basicAuth, (req, res) => {
-  try { res.json(database.getNews(20)); }
-  catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/messages', basicAuth, (req, res) => {
-  try { res.json(database.getRecentMessages(100)); }
-  catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/tasks/:id/complete', basicAuth, (req, res) => {
-  try { database.markTaskComplete(req.params.id); res.json({ success: true }); }
-  catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/ask', basicAuth, async (req, res) => {
-  try {
-    const { question } = req.body;
-    if (!question) return res.status(400).json({ error: 'question is required' });
-    const analyzer = require('./analyzer');
-    const answer = await analyzer.askQuestion(question);
-    res.json({ answer });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ── WebSocket ─────────────────────────────────────────────────────────────────
 
 wss.on('connection', (ws) => {
-  ws.send(JSON.stringify({ type: 'status', data: { connected: waConnected } }));
-  // Replay latest QR to browsers that open after the QR was generated
-  if (!waConnected && cachedQR) {
-    ws.send(JSON.stringify({ type: 'qr', data: cachedQR }));
-  }
-  // Always send cached chats — user sees their last known list while WA reconnects
-  if (cachedChats) {
-    ws.send(JSON.stringify({ type: 'chats', data: cachedChats }));
-  }
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  const wa = require('./whatsapp').getState();
+  ws.send(JSON.stringify({ type: 'status', data: { connected: wa.connected, hasQR: !!wa.qr, user: wa.user, groups: wa.groups } }));
 });
 
-function broadcast(eventObject) {
-  const payload = JSON.stringify(eventObject);
+bus.on('dashboard', (event) => {
+  const payload = JSON.stringify(event);
+  for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) { try { ws.send(payload); } catch {} }
+});
+
+const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {
-    if (ws.readyState === WebSocket.OPEN) {
-      try { ws.send(payload); } catch {}
-    }
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch {}
   }
-  if (eventObject.type === 'status')  waConnected    = eventObject.data.connected;
-  if (eventObject.type === 'digest')  lastDigestTime = Date.now();
-  if (eventObject.type === 'qr')        cachedQR     = eventObject.data;
-  if (eventObject.type === 'authenticated' || (eventObject.type === 'status' && eventObject.data?.connected)) {
-    cachedQR = null; // QR no longer needed once authenticated or connected
-  }
-  if (eventObject.type === 'chats') {
-    cachedChats = eventObject.data;
-    // Persist to disk so next page load shows chats instantly (non-blocking)
-    fs.writeFile(CHAT_CACHE_PATH, JSON.stringify(eventObject.data), () => {});
-  }
-}
+}, 30000);
 
-// Heartbeat every 10 s so dashboard never shows stale status
-setInterval(() => broadcast({ type: 'status', data: { connected: waConnected } }), 10000);
-
-// ── Lifecycle ─────────────────────────────────────────────────────────────────
+// ── Lifecycle ────────────────────────────────────────────────────────────────
 
 function start() {
+  if (!AUTH_ON && !config.ALLOW_NO_AUTH) {
+    return Promise.reject(new Error(
+      'DASHBOARD_PASSWORD is not set. The dashboard exposes your group messages, so it will not start unprotected. ' +
+      'Set DASHBOARD_PASSWORD (or ALLOW_NO_AUTH=true for local-only testing).'
+    ));
+  }
   return new Promise((resolve, reject) => {
-    server.listen(config.PORT, (err) => {
-      if (err) return reject(err);
-      resolve();
-    });
+    server.once('error', reject);
+    server.listen(config.PORT, '0.0.0.0', () => resolve());
   });
 }
+function close() { clearInterval(heartbeat); return new Promise((r) => server.close(r)); }
 
-function close() { return new Promise((resolve) => server.close(resolve)); }
-
-module.exports = { start, close, broadcast };
+module.exports = { start, close };
