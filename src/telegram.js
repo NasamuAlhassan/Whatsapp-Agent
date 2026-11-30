@@ -183,13 +183,20 @@ async function handleCommand(msg) {
   switch (cmd) {
     case '/help':
       await reply(
-        '<b>Commands</b>\n/status: connection and counts\n/digest: run a digest now\n/tasks: open tasks\n/done &lt;id&gt;: mark a task done\n' +
+        '<b>Commands</b>\n/status: connection and counts\n/digest: run a digest now\n/testalert: send a test push alert\n/tasks: open tasks\n/done &lt;id&gt;: mark a task done\n' +
         '/groups: list groups\n/mute &lt;name&gt;: stop watching a group\n/unmute &lt;name&gt;\n/ask &lt;question&gt;: ask about recent group messages'
       );
       break;
     case '/status': {
       const n = await store.messageCountToday();
       await reply(`<b>Status</b>\nWhatsApp: ${waConnected ? 'connected' : 'disconnected'}\nGroup messages today: ${n}\nLast digest: ${lastDigestAt ? fmtWhen(lastDigestAt) : 'none yet'}`);
+      break;
+    }
+    case '/testalert': {
+      const ntfy = require('./ntfy');
+      if (!ntfy.enabled) { await reply('Push alerts are not configured. Set NTFY_TOPIC to enable them.'); break; }
+      const ok = await ntfy.send({ title: 'Group Agent test', message: 'If you can read this, critical alerts will reach you.', priority: 4 });
+      await reply(ok ? 'Test sent. Check the ntfy app on your phone.' : 'Could not send the test. Check the server logs.');
       break;
     }
     case '/digest':

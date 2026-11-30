@@ -18,6 +18,11 @@ const config = Object.freeze({
   TELEGRAM_API_BASE: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
   TELEGRAM_POLLING: process.env.TELEGRAM_POLLING ? bool(process.env.TELEGRAM_POLLING) : true,
 
+  // Critical-only push alerts via ntfy (optional). The topic acts like a password on public ntfy.sh.
+  NTFY_TOPIC: process.env.NTFY_TOPIC || '',
+  NTFY_SERVER: (process.env.NTFY_SERVER || 'https://ntfy.sh').replace(/\/+$/, ''),
+  NTFY_TOKEN: process.env.NTFY_TOKEN || '',
+
   // About you (used in AI prompts)
   USER_NAME: process.env.USER_NAME || 'User',
   USER_BIO: process.env.USER_BIO || '',

@@ -6,6 +6,7 @@ const store = require('./store');
 const analyzer = require('./analyzer');
 const relevance = require('./relevance');
 const telegram = require('./telegram');
+const ntfy = require('./ntfy');
 const bus = require('./bus');
 
 const ts = () => new Date().toTimeString().slice(0, 8);
@@ -93,6 +94,10 @@ async function runReminders() {
     for (const t of await store.tasksNeedingReminder(now)) {
       const hours = (t.due_at - now) / 3600000;
       await telegram.sendReminder(t, hours);
+      // The 2-hour warning is the one you can least afford to miss: send it loudly too.
+      if (hours <= 2) {
+        ntfy.send({ title: 'Due soon', message: `${t.text}\n${t.source_group || ''}`.trim(), priority: 5 }).catch(() => {});
+      }
       await store.setReminderStage(t.id, hours <= 2 ? 2 : 1);
     }
   } catch (err) {
