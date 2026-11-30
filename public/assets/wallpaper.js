@@ -18,6 +18,7 @@
         { y: 0.66, amp: 0.02, f: 0.8, ph: 1.6, a: '#183839', b: '#21464a' },
       ],
       vignette: 'rgba(10,30,32,0.22)', grain: 7,
+      glint: { c: '255,242,220', a: 0.6 },
     },
     dark: {
       sky: [[0, '#040a10'], [0.15, '#0a1b23'], [0.25, '#17323a'], [0.31, '#4a4030'], [0.35, '#ad6539']],
@@ -32,6 +33,7 @@
         { y: 0.67, amp: 0.018, f: 0.8, ph: 1.6, a: '#050f13', b: '#08171c' },
       ],
       vignette: 'rgba(0,0,0,0.38)', grain: 6,
+      glint: { c: '255,176,112', a: 0.5 },
     },
   };
 
@@ -101,6 +103,34 @@
     });
     ctx.filter = 'none';
 
+    // Sun glitter: the low sun's reflection breaking into short glints on the swell,
+    // a narrow column at the horizon that widens toward the viewer. Besides being
+    // what a sea at dusk looks like, it gives the glass above something to bend.
+    if (S.glint) {
+      // Drawn unfiltered on their own layer, then softened once: filtering 2,200
+      // separate draws is slow enough to lose the canvas on a low-memory device.
+      const g = document.createElement('canvas');
+      g.width = w; g.height = h;
+      const gx = g.getContext('2d');
+      const rnd = seeded(4242), k = w / 1400;
+      const x0 = S.sun.x * w, top = h * (S.bands[0].y + 0.006);
+      for (let i = 0; i < 2200; i++) {
+        const t = Math.pow(rnd(), 1.5);                     // denser near the horizon
+        const y = top + t * (h - top);
+        const spread = (0.012 + t * 0.2) * w;               // perspective widening
+        const x = x0 + ((rnd() + rnd() + rnd() - 1.5) / 1.5) * spread;
+        const len = (3 + t * 34) * k * (0.35 + rnd());
+        const th = Math.max(0.7, (0.7 + t * 2.4) * k);
+        const a = (1 - t * 0.8) * S.glint.a * (0.25 + rnd() * 0.75);
+        gx.fillStyle = `rgba(${S.glint.c},${a.toFixed(3)})`;
+        gx.fillRect(x - len / 2, y, len, th);
+      }
+      if (ctx.filter !== undefined) ctx.filter = `blur(${(0.5 * k).toFixed(2)}px)`;
+      ctx.drawImage(g, 0, 0);
+      ctx.filter = 'none';
+      g.width = g.height = 0; // free it now
+    }
+
     // Atmospheric haze sitting on the horizon
     const hz = ctx.createLinearGradient(0, h * S.hazeAt[0], 0, h * S.hazeAt[1]);
     hz.addColorStop(0, 'rgba(0,0,0,0)'); hz.addColorStop(0.55, S.haze); hz.addColorStop(1, 'rgba(0,0,0,0)');
@@ -127,14 +157,20 @@
     const set = (url) => document.documentElement.style.setProperty('--wall', `url("${url}")`);
     if (cache[theme]) return set(cache[theme]);
     // Render off the critical path so first paint isn't delayed.
-    (window.requestIdleCallback || ((f) => setTimeout(f, 1)))(() => {
-      const c = render(theme);
+    const attempt = (n) => (window.requestIdleCallback || ((f) => setTimeout(f, 1)))(() => {
+      let c;
+      try { c = render(theme); } catch { c = null; }
+      // A canvas the browser had to drop under memory pressure comes back blank:
+      // try again a little later rather than show an empty picture.
+      const blank = !c || c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] === 0;
+      if (blank) { if (n < 3) setTimeout(() => attempt(n + 1), 1500 * (n + 1)); return; }
       c.toBlob((blob) => {
         if (!blob) return;
         cache[theme] = URL.createObjectURL(blob);
         if (document.documentElement.dataset.theme === theme) set(cache[theme]);
       }, 'image/webp', 0.9);
     });
+    attempt(0);
   }
   window.Wallpaper = { apply };
 })();

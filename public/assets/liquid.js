@@ -31,6 +31,9 @@
      R/G encode the x/y sampling offset (128 = none). Inside the bevel we sample
      toward the centre, scaled by a convex profile: 1 - sqrt(1 - t^2). */
   const mapCache = new Map();
+  /* Returns { map, mask }: the displacement map, and a rim mask whose alpha rises
+     from 0 where the bevel starts to 1 at the edge (used to keep the rim crisp while
+     the middle of the pane stays frosted). */
   function displacementMap(w, h, r, bezel) {
     const key = `${w}x${h}r${r}b${bezel}`;
     if (mapCache.has(key)) return mapCache.get(key);
@@ -39,6 +42,11 @@
     const ctx = c.getContext('2d');
     const img = ctx.createImageData(w, h);
     const d = img.data;
+    const mc = document.createElement('canvas');
+    mc.width = w; mc.height = h;
+    const mctx = mc.getContext('2d');
+    const mimg = mctx.createImageData(w, h);
+    const md = mimg.data;
     const hw = w / 2, hh = h / 2;
     const ix = hw - r, iy = hh - r;
     for (let y = 0; y < h; y++) {
@@ -52,7 +60,7 @@
         const ox = Math.max(qx, 0), oy = Math.max(qy, 0);
         const sd = Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0) - r;
         const inside = -sd;
-        let R = 128, G = 128;
+        let R = 128, G = 128, A = 0;
         if (inside >= 0 && inside < bezel) {
           // outward normal of the nearest edge
           let nx, ny;
@@ -63,16 +71,19 @@
           const m = 1 - Math.sqrt(1 - t * t);      // convex bevel profile
           R = 128 - nx * m * 127;                  // sample inward: rim magnifies
           G = 128 - ny * m * 127;
+          A = Math.min(1, t * t * (3 - 2 * t) * 1.25); // smooth rise toward the rim
         }
         const i = (y * w + x) * 4;
         d[i] = R; d[i + 1] = G; d[i + 2] = 128; d[i + 3] = 255;
+        md[i] = md[i + 1] = md[i + 2] = 255; md[i + 3] = A * 255;
       }
     }
     ctx.putImageData(img, 0, 0);
-    const url = c.toDataURL('image/png');
+    mctx.putImageData(mimg, 0, 0);
+    const out = { map: c.toDataURL('image/png'), mask: mc.toDataURL('image/png') };
     if (mapCache.size > 40) mapCache.clear();
-    mapCache.set(key, url);
-    return url;
+    mapCache.set(key, out);
+    return out;
   }
 
   let seq = 0;
@@ -83,9 +94,11 @@
     const cs = getComputedStyle(el);
     const r = Math.min(parseFloat(cs.borderTopLeftRadius) || 0, w / 2, h / 2);
     const bezel = Math.max(6, Math.min(parseFloat(el.dataset.bezel || '') || Math.min(24, r * 0.9), Math.min(w, h) / 2 - 1));
-    const frost = parseFloat(el.dataset.frost || '') || (el.classList.contains('clear') ? 2.2 : 5);
-    const strength = parseFloat(el.dataset.refraction || '') || bezel * 1.6;
-    const key = `${w}|${h}|${r}|${bezel}|${frost}|${strength}`;
+    const clear = el.classList.contains('clear');
+    const frost = parseFloat(el.dataset.frost || '') || (clear ? 1.4 : 3);
+    const strength = parseFloat(el.dataset.refraction || '') || bezel * 2.4;
+    const sat = parseFloat(el.dataset.saturate || '') || (clear ? 1.4 : 1.8);
+    const key = `${w}|${h}|${r}|${bezel}|${frost}|${strength}|${sat}`;
     if (el._lgKey === key) return;
     el._lgKey = key;
     const id = el._lgId || (el._lgId = `lg-${++seq}`);
@@ -98,11 +111,26 @@
     f.setAttribute('filterUnits', 'userSpaceOnUse');
     f.setAttribute('primitiveUnits', 'userSpaceOnUse');
     f.setAttribute('color-interpolation-filters', 'sRGB');
+    // Dispersion: red, green and blue bend by slightly different amounts, so the rim
+    // shows the faint colour fringing of thick glass. Each channel is displaced
+    // separately and the three are recombined.
+    // The rim is nearly sharp (so the bending reads); the middle keeps the frost.
+    const rimBlur = Math.min(frost, 0.9);
+    const { map, mask } = displacementMap(w, h, Math.round(r), Math.round(bezel));
+    const disp = (s, res) => `<feDisplacementMap in="sharp" in2="map" scale="${s.toFixed(1)}" xChannelSelector="R" yChannelSelector="G" result="${res}"/>`;
+    const only = (inp, row, res) => `<feColorMatrix in="${inp}" type="matrix" values="${row}" result="${res}"/>`;
     f.innerHTML =
+      `<feGaussianBlur in="SourceGraphic" stdDeviation="${rimBlur}" result="sharp"/>` +
       `<feGaussianBlur in="SourceGraphic" stdDeviation="${frost}" result="frost"/>` +
-      `<feImage href="${displacementMap(w, h, Math.round(r), Math.round(bezel))}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="map"/>` +
-      `<feDisplacementMap in="frost" in2="map" scale="${strength}" xChannelSelector="R" yChannelSelector="G" result="bent"/>` +
-      `<feColorMatrix in="bent" type="saturate" values="${el.classList.contains('clear') ? 1.35 : 1.7}"/>`;
+      `<feImage href="${map}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="map"/>` +
+      `<feImage href="${mask}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="mask"/>` +
+      disp(strength * 1.08, 'dr') + only('dr', '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0', 'r') +
+      disp(strength, 'dg') + only('dg', '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0', 'g') +
+      disp(strength * 0.9, 'db') + only('db', '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0', 'b') +
+      `<feBlend in="r" in2="g" mode="screen" result="rg"/><feBlend in="rg" in2="b" mode="screen" result="rim"/>` +
+      `<feComposite in="rim" in2="mask" operator="in" result="rimOnly"/>` +
+      `<feComposite in="rimOnly" in2="frost" operator="over" result="lens"/>` +
+      `<feColorMatrix in="lens" type="saturate" values="${sat}"/>`;
     ensureDefs().appendChild(f);
     el.style.backdropFilter = `url(#${id})`;
     el.style.webkitBackdropFilter = `url(#${id})`;
@@ -134,5 +162,53 @@
   }
   function scan(scope) { (scope || document).querySelectorAll('.glass').forEach(register); }
 
-  window.LiquidGlass = { scan, register, refresh: (el) => { if (el) { el._lgKey = null; build(el); } }, canRefract };
+  /* Content cards: true refraction only while a card is on (or near) screen, and for
+     at most MAX_CARDS at once, so long lists stay smooth. Cards off screen fall back
+     to the CSS material (frost + rim + sheen), which looks the same at rest. */
+  const MAX_CARDS = 14;
+  const live = new Set();
+  function unbuild(el) {
+    const old = el._lgId && document.getElementById(el._lgId);
+    if (old) old.remove();
+    el._lgKey = null;
+    el.style.backdropFilter = ''; el.style.webkitBackdropFilter = '';
+    if (ro) ro.unobserve(el);
+    live.delete(el);
+  }
+  const io = canRefract && 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) {
+        if (live.size >= MAX_CARDS || live.has(e.target)) continue;
+        live.add(e.target); build(e.target); if (ro) ro.observe(e.target);
+      } else if (live.has(e.target)) unbuild(e.target);
+    }
+  }, { rootMargin: '120px 0px' }) : null;
+  const watched = new Set();
+  function cards(scope) {
+    (scope || document).querySelectorAll('.group > .row, .group > .unavail').forEach((el) => {
+      if (el._lgCard) return;
+      el._lgCard = true;
+      if (!el.dataset.bezel) el.dataset.bezel = '20';
+      if (!el.dataset.frost) el.dataset.frost = '5';
+      if (io) { io.observe(el); watched.add(el); }
+      if (hover) { el.addEventListener('pointermove', onMove); el.addEventListener('pointerleave', onLeave); }
+    });
+    // Forget cards that were removed from the page.
+    for (const el of watched) {
+      if (el.isConnected) continue;
+      io.unobserve(el); watched.delete(el);
+      if (live.has(el)) unbuild(el);
+    }
+  }
+  // Lists are re-rendered often: pick up new cards automatically.
+  if (document.body) {
+    let pending = false;
+    new MutationObserver(() => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => { pending = false; cards(); });
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
+  window.LiquidGlass = { scan, register, cards, refresh: (el) => { if (el) { el._lgKey = null; build(el); } }, canRefract };
 })();

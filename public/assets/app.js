@@ -398,7 +398,7 @@ function setRange(key) {
 }
 function rangeGroups(r) {
   return `<div class="group">${r.groups.map((g) => `<div class="row" style="--inset:68px">${avatar(g.chatName)}<div class="main">
-    <div class="line"><span class="ttl">${esc(g.chatName)}</span><span class="meta">${g.messageCount} msgs</span></div>
+    <div class="line"><span class="ttl">${esc(g.chatName)}</span><span class="meta">${g.messageCount} message${g.messageCount === 1 ? '' : 's'}</span></div>
     ${g.summary ? `<div class="txt" style="color:var(--label)">${esc(g.summary)}</div>` : ''}
     ${(g.highlights || []).map((h) => `<div class="txt" style="margin-top:6px">${CAT[h.category] ? `<span class="cat ${h.category}" style="margin:0 6px 0 0">${CAT[h.category]}</span>` : ''}${esc(h.text)}${h.sender ? ` <span class="c3">· ${esc(h.sender)}</span>` : ''}</div>`).join('')}
     ${(g.tasks || []).map((t) => `<div class="txt" style="margin-top:6px"><span class="cat todo" style="margin:0 6px 0 0">To Do</span>${esc(t.text)}${t.dueAt ? ` <span class="c3">· ${esc(dueText(t.dueAt))}</span>` : t.deadlineText ? ` <span class="c3">· ${esc(t.deadlineText)}</span>` : ''}</div>`).join('')}
