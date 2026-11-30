@@ -88,6 +88,88 @@ async function runDigest({ force = false } = {}) {
   }
 }
 
+// ── Digest for a chosen time window ─────────────────────────────────────────
+// Summarises everything stored between `from` and `to`, whether or not it was in an
+// earlier digest. Independent of the hourly digest: nothing is marked digested and
+// no summary is saved to the history list. Tasks it finds are still added (deduped).
+const MAX_RANGE_GROUPS = 15;
+let rangeRunning = false;
+
+async function runRangeDigest({ from, to, label, send = true }) {
+  if (rangeRunning) return { busy: true };
+  rangeRunning = true;
+  try {
+    const rows = await store.messagesBetween(from, to);
+    const oldest = await store.oldestMessageTs();
+    const before = oldest && from < oldest ? oldest : null; // window starts before our records
+
+    const byChat = new Map();
+    for (const r of rows) {
+      if (!byChat.has(r.chat_id)) byChat.set(r.chat_id, []);
+      byChat.get(r.chat_id).push(r);
+    }
+
+    // Most important groups first; skip muted groups and pure chatter.
+    const candidates = [];
+    for (const [chatId, msgs] of byChat) {
+      const chatName = msgs[msgs.length - 1].chat_name || chatId;
+      const group = await store.getGroup(chatId);
+      if ((group && group.muted) || relevance.isMutedName(chatName)) continue;
+      const important = msgs.filter((m) => m.relevant).length;
+      const signal = msgs.filter((m) => m.relevant || m.score >= 1).length;
+      if (!signal && msgs.length < 8) continue;
+      candidates.push({ chatName, msgs, rank: important * 100 + signal * 10 + Math.min(msgs.length, 9) + (group && group.pinned ? 10000 : 0) });
+    }
+    candidates.sort((a, b) => b.rank - a.rank);
+    const picked = candidates.slice(0, MAX_RANGE_GROUPS);
+
+    const results = [];
+    for (const { chatName, msgs } of picked) {
+      let ai = await analyzer.summarizeGroup(chatName, msgs);
+      if (!ai) {
+        const flagged = msgs.filter((m) => m.relevant || m.score >= 3).slice(-6);
+        ai = {
+          summary: '',
+          highlights: flagged.map((m) => ({ text: (m.body || (m.file_name ? `[file] ${m.file_name}` : '')).slice(0, 220), category: m.category || 'other', sender: m.sender_name || '' })).filter((h) => h.text),
+          tasks: [], news: [],
+        };
+      }
+      for (const t of ai.tasks) await store.addTask({ ...t, sourceGroup: chatName });
+      if (ai.summary || ai.highlights.length || ai.tasks.length) {
+        results.push({ chatName, summary: ai.summary, highlights: ai.highlights, tasks: ai.tasks, messageCount: msgs.length });
+      }
+    }
+
+    const out = {
+      from, to, label, messageCount: rows.length, groups: results,
+      moreGroups: Math.max(0, candidates.length - picked.length), recordsStart: before,
+    };
+
+    if (send) {
+      if (results.length) {
+        await telegram.sendDigest(results, { periodStart: from, periodEnd: to, title: label, note: rangeNote(out) });
+      } else {
+        const why = rows.length ? 'Nothing important' : 'No group messages';
+        await telegram.sendHtml(`${why} for <b>${telegram.esc(label)}</b>.${before ? '\n<i>The agent has no messages from before it started recording.</i>' : ''}`, { silent: false });
+      }
+    }
+    if (results.length) bus.toDashboard({ type: 'tasks_changed' });
+    return out;
+  } catch (err) {
+    console.error(`[${ts()}] [digest] range digest failed: ${err.message}`);
+    return { error: err.message };
+  } finally {
+    rangeRunning = false;
+  }
+}
+
+function rangeNote(r) {
+  const bits = [];
+  if (r.moreGroups) bits.push(`${r.moreGroups} quieter group${r.moreGroups === 1 ? '' : 's'} left out`);
+  if (r.recordsStart) bits.push('the agent has no messages from before it started recording');
+  return bits.join('; ');
+}
+
 async function runReminders() {
   try {
     const now = Date.now();
@@ -116,4 +198,4 @@ function start() {
 }
 function stop() { timers.forEach((t) => { clearInterval(t); clearTimeout(t); }); timers = []; }
 
-module.exports = { start, stop, runDigest, runReminders };
+module.exports = { start, stop, runDigest, runRangeDigest, runReminders };

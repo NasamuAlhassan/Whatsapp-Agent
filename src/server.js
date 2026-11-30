@@ -154,6 +154,25 @@ app.post('/api/digest/run', requireAuth, wrap(async () => {
   require('./digest').runDigest({ force: true });
   return { ok: true };
 }));
+// Digest for a chosen window. Body: { from, to } (epoch ms) or { text: "8am-12pm" },
+// plus send: true to also post it to Telegram. Waits for the summary (up to ~1 min).
+app.post('/api/digest/range', requireAuth, wrap(async (req) => {
+  const tr = require('./timerange');
+  const b = req.body || {};
+  let range;
+  if (b.text) range = tr.parseRange(b.text);
+  else {
+    const from = Number(b.from), to = Math.min(Number(b.to), Date.now());
+    if (!Number.isFinite(from) || !Number.isFinite(to)) range = { error: 'Pick a start and an end.' };
+    else if (from >= to) range = { error: 'The start must be before the end.' };
+    else if (to - from > 7 * 86400000) range = { error: 'Pick a window of 7 days or less.' };
+    else range = { from, to, label: tr.label(from, to) };
+  }
+  if (!range || range.error) return { error: range ? range.error : 'Pick a time window.' };
+  const r = await require('./digest').runRangeDigest({ ...range, send: b.send === true });
+  if (r.busy) return { error: 'A digest for another window is still being built. Try again in a minute.' };
+  return r;
+}));
 app.post('/api/relink', requireAuth, wrap(async () => { await require('./whatsapp').relink(); return { ok: true }; }));
 
 // ── WebSocket (cookie-authenticated at upgrade) ──────────────────────────────

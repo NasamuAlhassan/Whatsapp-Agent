@@ -191,15 +191,16 @@ async function sendAlert(msg, assessment, { taskId = null } = {}) {
 }
 
 /** Periodic digest. `groups` = [{chatName, summary, highlights, tasks, messageCount}] */
-async function sendDigest(groups, { periodStart, periodEnd } = {}) {
-  const range = periodStart && periodEnd ? `${clock(periodStart)} to ${clock(periodEnd)}` : clock(Date.now());
+async function sendDigest(groups, { periodStart, periodEnd, title, note } = {}) {
+  // title: a chosen window's label ("Yesterday 14:00 to 18:00"); otherwise the hourly digest.
+  const range = title ? esc(title) : periodStart && periodEnd ? `${clock(periodStart)} to ${clock(periodEnd)}` : clock(Date.now());
   const taskCount = groups.reduce((n, g) => n + (g.tasks || []).length, 0);
   const opps = groups.reduce((n, g) => n + (g.highlights || []).filter((h) => h.category === 'opportunity').length, 0);
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const glance = [plural(groups.length, 'group'), taskCount && plural(taskCount, 'new task'), opps && plural(opps, 'opportunity').replace('opportunitys', 'opportunities')]
     .filter(Boolean).join('  ·  ');
 
-  const header = `${tag('DIGEST')}  <b>What you missed</b>\n<i>${range}  ·  ${glance}</i>\n`;
+  const header = `${tag('DIGEST')}  <b>${title ? 'Recap' : 'What you missed'}</b>\n<i>${range}  ·  ${glance}</i>\n${note ? `<i>${esc(note.charAt(0).toUpperCase() + note.slice(1))}.</i>\n` : ''}`;
 
   // Build self-contained sections so a long digest splits cleanly between groups.
   const sections = groups.map((g) => {
@@ -220,7 +221,7 @@ async function sendDigest(groups, { periodStart, periodEnd } = {}) {
   }
   parts.push(cur);
 
-  lastDigestAt = Date.now();
+  if (!title) lastDigestAt = Date.now();
   let ok = true;
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
@@ -295,6 +296,8 @@ async function handleCommand(msg) {
         `/status  connection and today's numbers\n` +
         `/tasks  open tasks with deadlines\n` +
         `/digest  run a digest now\n` +
+        `/digest 8am-12pm  digest for a time window\n` +
+        `<i>  also: yesterday 2-6pm, this morning, fri, 3h, since 9am</i>\n` +
         `/ask  question about your groups\n` +
         `/groups  groups being watched\n` +
         `/mute  name, to stop watching a group\n` +
@@ -323,10 +326,23 @@ async function handleCommand(msg) {
       await reply(ok ? 'Test sent. Check the ntfy app on your phone.' : 'Could not send the test. Check the server logs.');
       break;
     }
-    case '/digest':
-      await reply(`<i>Putting your digest together...</i>`);
-      await digest.runDigest({ force: true });
+    case '/digest': {
+      if (!arg) {
+        await reply(`<i>Putting your digest together...</i>`);
+        await digest.runDigest({ force: true });
+        break;
+      }
+      const range = require('./timerange').parseRange(arg);
+      if (!range || range.error) {
+        await reply(`${esc(range ? range.error : 'Add a time window.')}\n\n<i>Examples: /digest 8am-12pm, /digest yesterday 2-6pm, /digest this morning, /digest 3h</i>`);
+        break;
+      }
+      await reply(`<i>Summarizing ${esc(range.label)}...</i>`);
+      const r = await digest.runRangeDigest({ ...range, send: true });
+      if (r.busy) await reply('Another range digest is still running. Try again in a minute.');
+      else if (r.error) await reply(`Couldn’t build that digest: ${esc(r.error)}`);
       break;
+    }
     case '/tasks': {
       const m = await tasksMessage();
       await reply(m.text, m.buttons);
@@ -449,7 +465,7 @@ async function start() {
     api('setMyCommands', { commands: [
       { command: 'tasks', description: 'Open tasks and deadlines' },
       { command: 'status', description: 'Connection and today\'s numbers' },
-      { command: 'digest', description: 'Run a digest now' },
+      { command: 'digest', description: 'Digest now, or for a window: /digest 8am-12pm' },
       { command: 'ask', description: 'Ask about your groups' },
       { command: 'groups', description: 'Groups being watched' },
       { command: 'help', description: 'All commands' },

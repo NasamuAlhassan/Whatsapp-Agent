@@ -83,6 +83,15 @@ async function messageCountToday() {
   const row = await db.get('SELECT COUNT(*) AS c FROM messages WHERE ts >= ?', [d.getTime()]);
   return row ? Number(row.c) : 0;
 }
+/** Every stored message in [from, to), digested or not, oldest first. */
+async function messagesBetween(from, to, limit = 6000) {
+  return db.all('SELECT * FROM messages WHERE ts >= ? AND ts < ? ORDER BY ts ASC LIMIT ?', [from, to, limit]);
+}
+async function oldestMessageTs() {
+  const r = await db.get('SELECT MIN(ts) t FROM messages');
+  return r && r.t ? Number(r.t) : null;
+}
+
 async function purgeOld() {
   if (!config.RETENTION_DAYS) return;
   await db.run('DELETE FROM messages WHERE ts < ? AND digested = 1', [Date.now() - config.RETENTION_DAYS * 86400000]);
@@ -182,7 +191,7 @@ function safeJson(s, fallback) { try { return JSON.parse(s); } catch { return fa
 module.exports = {
   upsertGroup, getGroup, listGroups, setGroupFlag, setGroupFlagByName,
   saveMessage, setAnalysis, markAlerted, getUndigested, markDigested, recentMessages,
-  messagesForQuestion, messageCountToday, purgeOld,
+  messagesForQuestion, messageCountToday, purgeOld, messagesBetween, oldestMessageTs,
   saveSummary, getSummaries,
   addTask, getTask, getTasks, setTaskCompleted, tasksNeedingReminder, setReminderStage, overview,
   addNews, getNews,
