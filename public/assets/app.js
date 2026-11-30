@@ -249,7 +249,7 @@ function bindSeg(id, fn) {
 
 /* ─── State ────────────────────────────────────────────────────────────────── */
 const S = {
-  status: {}, feedMode: 'important', taskMode: 'open', gFilter: 'all', gQuery: '',
+  status: {}, feedMode: 'important', taskMode: 'open', gFilter: 'all', gQuery: '', digestMode: 'latest', rangePreset: null, rangeResult: null,
   chat: JSON.parse(sessionStorage.getItem('chat') || '[]'),
 };
 
@@ -378,11 +378,90 @@ function digestGroup(items) {
     ${(s.highlights || []).map((h) => `<div class="txt" style="margin-top:6px">${CAT[h.category] ? `<span class="cat ${h.category}" style="margin:0 6px 0 0">${CAT[h.category]}</span>` : ''}${esc(h.text)}</div>`).join('')}
   </div></div>`).join('')}</div>`;
 }
+/* Time range: quick presets plus From/To pickers. Times are the browser's local time. */
+const HOUR = 36e5;
+const toInput = (ts) => { const d = new Date(ts); d.setSeconds(0, 0); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+const RANGE_PRESETS = [
+  ['3h', 'Last 3 Hours', () => [Date.now() - 3 * HOUR, Date.now()]],
+  ['morning', 'This Morning', () => { let d = startOfDay(Date.now()); if (Date.now() < d + 6 * HOUR) d -= 24 * HOUR; return [d + 6 * HOUR, Math.min(d + 12 * HOUR, Date.now())]; }],
+  ['today', 'Today', () => [startOfDay(Date.now()), Date.now()]],
+  ['yesterday', 'Yesterday', () => [startOfDay(Date.now()) - 24 * HOUR, startOfDay(Date.now())]],
+  ['24h', 'Last 24 Hours', () => [Date.now() - 24 * HOUR, Date.now()]],
+];
+function setRange(key) {
+  const p = RANGE_PRESETS.find(([k]) => k === key);
+  if (!p) return;
+  const [from, to] = p[2]();
+  $('#rFrom').value = toInput(from); $('#rTo').value = toInput(to);
+  S.rangePreset = key;
+  $$('#rangeChips .chip-r').forEach((c) => c.classList.toggle('on', c.dataset.p === key));
+}
+function rangeGroups(r) {
+  return `<div class="group">${r.groups.map((g) => `<div class="row" style="--inset:68px">${avatar(g.chatName)}<div class="main">
+    <div class="line"><span class="ttl">${esc(g.chatName)}</span><span class="meta">${g.messageCount} msgs</span></div>
+    ${g.summary ? `<div class="txt" style="color:var(--label)">${esc(g.summary)}</div>` : ''}
+    ${(g.highlights || []).map((h) => `<div class="txt" style="margin-top:6px">${CAT[h.category] ? `<span class="cat ${h.category}" style="margin:0 6px 0 0">${CAT[h.category]}</span>` : ''}${esc(h.text)}${h.sender ? ` <span class="c3">· ${esc(h.sender)}</span>` : ''}</div>`).join('')}
+    ${(g.tasks || []).map((t) => `<div class="txt" style="margin-top:6px"><span class="cat todo" style="margin:0 6px 0 0">To Do</span>${esc(t.text)}${t.dueAt ? ` <span class="c3">· ${esc(dueText(t.dueAt))}</span>` : t.deadlineText ? ` <span class="c3">· ${esc(t.deadlineText)}</span>` : ''}</div>`).join('')}
+  </div></div>`).join('')}</div>`;
+}
+function rangeResult(r) {
+  if (r.error) return unavailable(sf(P.clock, 'sf'), 'Couldn’t Summarize', esc(r.error));
+  const head = `<div class="daylabel">${esc(r.label)}  ·  ${r.messageCount} message${r.messageCount === 1 ? '' : 's'}</div>`;
+  const early = r.recordsStart ? `<p class="t-foot sec-foot">The agent has no messages from before it started recording, so the start of this window is empty.</p>` : '';
+  if (!r.groups.length) {
+    return head + unavailable(sf(P.tray, 'sf'), r.messageCount ? 'Nothing Important' : 'No Messages',
+      r.messageCount ? 'Your groups were active, but nothing in this window needed your attention.' : 'No group messages were stored for this window.') + early;
+  }
+  const more = r.moreGroups ? `<p class="t-foot sec-foot">${r.moreGroups} quieter group${r.moreGroups === 1 ? '' : 's'} not shown.</p>` : '';
+  return head + rangeGroups(r) + more + early;
+}
+async function runRange() {
+  const b = $('#runRange'), out = $('#rangeOut');
+  const from = new Date($('#rFrom').value).getTime(), to = new Date($('#rTo').value).getTime();
+  if (!Number.isFinite(from) || !Number.isFinite(to)) { out.innerHTML = rangeResult({ error: 'Pick a start and an end.' }); return; }
+  if (from >= to) { out.innerHTML = rangeResult({ error: 'The start must be before the end.' }); return; }
+  b.disabled = true; b.innerHTML = '<span class="spinner"></span><span>Summarizing</span>';
+  out.innerHTML = `<div class="daylabel">Reading your groups…</div>${redacted(3)}<p class="t-foot sec-foot">Busy windows can take up to a minute.</p>`;
+  let r;
+  try { r = await post('/api/digest/range', { from, to, send: $('#rSend').checked }); } catch (e) { r = { error: 'Couldn’t reach the server.' }; }
+  b.disabled = false; b.innerHTML = `${sf(P.doc, 'sf sm', 2)}<span>Summarize This Window</span>`;
+  S.rangeResult = r;
+  out.innerHTML = rangeResult(r);
+  out.classList.remove('fade-in'); void out.offsetWidth; out.classList.add('fade-in');
+  if (!r.error && $('#rSend').checked) toast('Sent to Telegram');
+}
+
 async function loadDigest() {
   const v = $('#v-digest');
   if (!v.dataset.built) {
     v.innerHTML = hero('Digests', `What mattered in each group, every ${S.status.digestEveryMinutes || 60} minutes.`) +
-      sheet(`<button class="btn tinted block" id="runDigest" style="margin-bottom:6px">${sf(P.refresh, 'sf sm', 2)}<span>Summarize Now</span></button><div id="digestList">${redacted(3)}</div>`);
+      sheet(`${seg('digestSeg', [['latest', 'Latest'], ['range', 'Time Range']], S.digestMode)}
+        <div id="digestLatest"${S.digestMode === 'range' ? ' hidden' : ''}>
+          <button class="btn tinted block" id="runDigest" style="margin-bottom:6px">${sf(P.refresh, 'sf sm', 2)}<span>Summarize Now</span></button><div id="digestList">${redacted(3)}</div>
+        </div>
+        <div id="digestRange"${S.digestMode === 'range' ? '' : ' hidden'}>
+          <div class="chips-row" id="rangeChips" role="group" aria-label="Quick ranges">${RANGE_PRESETS.map(([k, l]) => `<button class="chip-r" data-p="${k}">${l}</button>`).join('')}</div>
+          <div class="group">
+            <label class="row field-row"><span class="ttl regular">From</span><input class="dt" type="datetime-local" id="rFrom"></label>
+            <label class="row field-row"><span class="ttl regular">To</span><input class="dt" type="datetime-local" id="rTo"></label>
+            <div class="row field-row"><span class="ttl regular">Also Send to Telegram</span><label class="switch" aria-label="Also send to Telegram"><input type="checkbox" id="rSend"><span></span></label></div>
+          </div>
+          <p class="t-foot sec-foot">Covers every message stored in that window, including ones already in a digest. Up to 7 days.</p>
+          <button class="btn filled block" id="runRange" style="margin-top:16px">${sf(P.doc, 'sf sm', 2)}<span>Summarize This Window</span></button>
+          <div id="rangeOut" style="margin-top:8px"></div>
+        </div>`);
+    bindSeg('digestSeg', (val) => {
+      S.digestMode = val;
+      $('#digestLatest').hidden = val !== 'latest';
+      $('#digestRange').hidden = val !== 'range';
+      const shown = $(val === 'range' ? '#digestRange' : '#digestLatest');
+      shown.classList.remove('fade-in'); void shown.offsetWidth; shown.classList.add('fade-in');
+    });
+    $('#rangeChips').onclick = (e) => { const c = e.target.closest('.chip-r'); if (c) setRange(c.dataset.p); };
+    ['#rFrom', '#rTo'].forEach((s) => $(s).addEventListener('input', () => { S.rangePreset = null; $$('#rangeChips .chip-r').forEach((c) => c.classList.remove('on')); }));
+    $('#runRange').onclick = runRange;
+    setRange(S.rangePreset || 'morning');
+    if (S.rangeResult) $('#rangeOut').innerHTML = rangeResult(S.rangeResult);
     $('#runDigest').onclick = async () => {
       const b = $('#runDigest');
       b.disabled = true; b.querySelector('svg').outerHTML = '<span class="spinner"></span>'; b.querySelector('span:last-child').textContent = 'Summarizing';
