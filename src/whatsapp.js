@@ -29,11 +29,34 @@ let attempts = 0;
 const state = { connected: false, qr: null, pairingCode: null, user: null, groups: 0 };
 const groupNames = new Map(); // jid → subject
 
+// What WhatsApp hands us and why anything is dropped: counted since boot and per
+// window, logged every 15 minutes and shown on /healthz, so "no alerts" can be told
+// apart from "no messages", "messages from you" and "messages we couldn't decrypt".
+const newCounts = () => ({ received: 0, passed: 0, fromMe: 0, undecryptable: 0, noContent: 0, ignoredType: 0, old: 0, notGroup: 0 });
+const stats = { bootAt: Date.now(), connectedAt: null, lastMessageAt: null, total: newCounts(), window: newCounts(), decryptReasons: {} };
+function count(key) { stats.total[key]++; stats.window[key]++; }
+setInterval(() => {
+  const w = stats.window;
+  const parts = Object.entries(w).filter(([k, v]) => v && k !== 'received').map(([k, v]) => `${v} ${k}`);
+  console.log(`[${ts()}] [wa] last 15 min: ${w.received} received${parts.length ? ` (${parts.join(', ')})` : ''}${state.connected ? '' : ' [disconnected]'}`);
+  if (w.undecryptable) console.log(`[${ts()}] [wa] decrypt failures so far: ${JSON.stringify(stats.decryptReasons)}`);
+  stats.window = newCounts();
+}, 15 * 60000).unref();
+
 const emitStatus = () => bus.toDashboard({ type: 'status', data: publicState() });
 function publicState() {
   return { connected: state.connected, hasQR: !!state.qr, user: state.user, groups: state.groups };
 }
 function getState() { return { ...publicState(), qr: state.qr, pairingCode: state.pairingCode }; }
+function getStats() {
+  const min = (t) => (t ? Math.round((Date.now() - t) / 60000) : null);
+  return {
+    whatsapp: state.connected ? 'connected' : state.qr ? 'waiting for link' : 'disconnected',
+    upMinutes: min(stats.bootAt), connectedMinutes: state.connected ? min(stats.connectedAt) : null,
+    lastGroupMessageMinutesAgo: min(stats.lastMessageAt),
+    sinceBoot: stats.total, decryptFailures: stats.decryptReasons,
+  };
+}
 
 // ── Message normalisation ────────────────────────────────────────────────────
 
@@ -117,10 +140,24 @@ async function onMessages({ messages, type }) {
 
   for (const raw of messages) {
     try {
-      if (!raw.key?.remoteJid || !isJidGroup(raw.key.remoteJid)) continue;
+      count('received');
+      if (!raw.key?.remoteJid || !isJidGroup(raw.key.remoteJid)) { count('notGroup'); continue; }
+      stats.lastMessageAt = Date.now();
+      if (raw.key.fromMe) { count('fromMe'); continue; }
+      if (!raw.message) {
+        // A ciphertext stub means WhatsApp delivered it but we couldn't decrypt it.
+        if (raw.messageStubType === baileys.WAMessageStubType?.CIPHERTEXT || raw.messageStubType === 2) {
+          count('undecryptable');
+          const why = String(raw.messageStubParameters?.[0] || 'unknown').slice(0, 40);
+          stats.decryptReasons[why] = (stats.decryptReasons[why] || 0) + 1;
+        } else count('noContent');
+        continue;
+      }
       await ensureGroupName(raw.key.remoteJid);
       const m = parse(raw, myIds);
-      if (!m || m.ts < cutoff) continue;
+      if (!m) { count('ignoredType'); continue; }
+      if (m.ts < cutoff) { count('old'); continue; }
+      count('passed');
       const download = m.msgType === 'document'
         ? () => downloadMediaMessage(raw, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
         : null;
@@ -195,6 +232,7 @@ async function connect() {
 
     if (connection === 'open') {
       attempts = 0;
+      stats.connectedAt = Date.now();
       state.connected = true; state.qr = null; state.pairingCode = null;
       state.user = (mine.user?.id || '').split(':')[0].split('@')[0] || null;
       console.log(`[${ts()}] [wa] connected`);
@@ -260,4 +298,4 @@ async function relink() {
   try { await sock?.logout(); } catch {}
 }
 
-module.exports = { start, destroy, relink, getState };
+module.exports = { start, destroy, relink, getState, getStats };

@@ -67,7 +67,13 @@ function tooMany(ip) {
   return f.length >= 8;
 }
 
-app.get('/healthz', (req, res) => res.type('text').send('ok'));
+// Public, no message content: connection state and counts only, for uptime checks
+// and for diagnosing "no alerts" without signing in.
+app.get('/healthz', (req, res) => {
+  let wa = {};
+  try { wa = require('./whatsapp').getStats(); } catch {}
+  res.set('Cache-Control', 'no-store').json({ ok: true, ...wa });
+});
 
 // Design-system assets (CSS, wallpaper renderer, glass engine). Not sensitive, so no login needed.
 app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: 0, index: false }));
