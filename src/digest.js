@@ -76,7 +76,7 @@ async function runDigest({ force = false } = {}) {
       bus.toDashboard({ type: 'digest', data: results });
       bus.toDashboard({ type: 'tasks_changed' });
     } else if (force) {
-      await telegram.sendHtml('Nothing important since the last digest. 🎉', { silent: false });
+      await telegram.sendHtml('Nothing important since the last digest.', { silent: false });
     }
     return { groups: results.length };
   } catch (err) {

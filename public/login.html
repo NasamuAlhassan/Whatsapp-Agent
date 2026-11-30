@@ -3,28 +3,32 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WA Agent · Sign in</title>
+<title>Sign in · Group Agent</title>
 <style>
-  :root{color-scheme:dark light;--bg:#0b1411;--card:rgba(255,255,255,.07);--b:rgba(255,255,255,.14);--t:#e8f3ee;--m:#8fa89d;--a:#25d366}
-  @media (prefers-color-scheme:light){:root{--bg:#eef5f1;--card:rgba(255,255,255,.7);--b:rgba(0,0,0,.1);--t:#10261c;--m:#5b7266;--a:#128c4a}}
+  :root{--bg:#f6f7f9;--surface:#fff;--border:#dfe3e8;--text:#1c2430;--muted:#667281;--accent:#0f766e;--danger:#b42318}
+  @media (prefers-color-scheme:dark){:root{--bg:#0f1419;--surface:#161c23;--border:#28313b;--text:#e6e9ee;--muted:#8b96a3;--accent:#2fa89c;--danger:#f0786b}}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--t);
-    background:radial-gradient(900px 500px at 15% 10%,rgba(37,211,102,.18),transparent),radial-gradient(800px 500px at 90% 90%,rgba(56,189,248,.14),transparent),var(--bg)}
-  form{width:min(92vw,360px);padding:28px;border-radius:20px;background:var(--card);border:1px solid var(--b);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
-  h1{font-size:20px;margin:0 0 4px} p{margin:0 0 18px;color:var(--m);font-size:13px}
-  input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--b);background:transparent;color:var(--t);font-size:15px;outline:none}
-  input:focus{border-color:var(--a)}
-  button{width:100%;margin-top:12px;padding:12px;border:0;border-radius:12px;background:var(--a);color:#04210f;font-weight:600;font-size:15px;cursor:pointer}
-  .err{color:#ff6b6b;font-size:13px;min-height:18px;margin-top:10px}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  form{width:min(92vw,360px);padding:28px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+  h1{font-size:18px;font-weight:600;margin:0 0 4px}
+  p{margin:0 0 20px;color:var(--muted)}
+  label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px}
+  input{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;outline:none}
+  input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+  button{width:100%;margin-top:16px;padding:10px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+  button:hover{filter:brightness(1.08)}
+  .err{color:var(--danger);min-height:20px;margin-top:12px;font-size:13px}
 </style>
 </head>
 <body>
 <form id="f">
-  <h1>📱 WA Agent</h1>
-  <p>Enter your dashboard password.</p>
-  <input id="pw" type="password" placeholder="Password" autocomplete="current-password" autofocus required>
+  <h1>Group Agent</h1>
+  <p>Sign in to view your dashboard.</p>
+  <label for="pw">Password</label>
+  <input id="pw" type="password" autocomplete="current-password" autofocus required>
   <button type="submit">Sign in</button>
-  <div class="err" id="err"></div>
+  <div class="err" id="err" role="alert"></div>
 </form>
 <script>
 document.getElementById('f').addEventListener('submit', async (e) => {
@@ -33,8 +37,8 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   try {
     const r = await fetch('/login', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({password: document.getElementById('pw').value})});
     const j = await r.json().catch(() => ({}));
-    if (r.ok) location.href = '/'; else err.textContent = j.error || 'Could not sign in';
-  } catch { err.textContent = 'Network error'; }
+    if (r.ok) location.href = '/'; else err.textContent = j.error || 'Could not sign in.';
+  } catch { err.textContent = 'Network error. Try again.'; }
 });
 </script>
 </body>

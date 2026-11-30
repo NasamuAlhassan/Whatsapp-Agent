@@ -197,7 +197,7 @@ async function connect() {
       attempts = 0;
       state.connected = true; state.qr = null; state.pairingCode = null;
       state.user = (mine.user?.id || '').split(':')[0].split('@')[0] || null;
-      console.log(`[${ts()}] [wa] ✅ connected`);
+      console.log(`[${ts()}] [wa] connected`);
       telegram.setConnected(true);
       emitStatus();
       refreshGroups();
@@ -221,7 +221,7 @@ async function connect() {
       }
       if (code === DisconnectReason.connectionReplaced) {
         console.error(`[${ts()}] [wa] session opened somewhere else (another copy of this app running?). Not reconnecting; restart when ready.`);
-        telegram.sendHtml('⚠️ WhatsApp session was replaced by another login. Another copy of the agent may be running.', { silent: false }).catch(() => {});
+        telegram.sendHtml('Warning: the WhatsApp session was replaced by another login. Another copy of the agent may be running.', { silent: false }).catch(() => {});
         return;
       }
       scheduleReconnect(code === DisconnectReason.restartRequired ? 500 : Math.min(60000, 2000 * 2 ** attempts++));

@@ -83,7 +83,7 @@ async function handleMessage(m, download, { historical = false } = {}) {
 
     // Documents are forwarded even when the AI is unsure — missing a PDF is the costly mistake.
     if (buf) {
-      const caption = `📎 <b>${telegram.esc(m.chatName)}</b>\n<i>${telegram.esc(m.senderName)}</i>${m.body ? '\n' + telegram.esc(m.body.slice(0, 300)) : ''}`;
+      const caption = `<b>${telegram.esc(m.chatName)}</b>\n<i>${telegram.esc(m.senderName)}</i>${m.body ? '\n' + telegram.esc(m.body.slice(0, 300)) : ''}`;
       await telegram.sendFile(buf, m.fileName || 'document', caption);
     } else if (isDoc && !relevant) {
       // too big / download failed and no alert went out: still tell the user it exists
