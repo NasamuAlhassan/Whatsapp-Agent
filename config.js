@@ -22,6 +22,11 @@ const config = Object.freeze({
   USER_NAME: process.env.USER_NAME || 'User',
   USER_BIO: process.env.USER_BIO || '',
   USER_PHONE: (process.env.USER_PHONE || '').replace(/\D/g, ''),
+  // Your course codes (e.g. MATH220), read from COURSES or found in USER_BIO.
+  // Messages that mention one of them are scored higher.
+  COURSE_CODES: [...new Set(
+    `${process.env.COURSES || ''} ${process.env.USER_BIO || ''}`.toUpperCase().match(/\b[A-Z]{3,5}\s?\d{3}[A-Z]?\b/g) || []
+  )].map((c) => c.replace(/\s+/g, '')),
 
   // Scheduling
   DIGEST_INTERVAL_MINUTES: Math.max(5, int(process.env.DIGEST_INTERVAL_MINUTES, 60)),
