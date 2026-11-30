@@ -261,13 +261,50 @@ async function tasksMessage() {
   return { text: `${tag('TASKS')}  <b>${tasks.length} open</b>\n\n${lines.join('\n\n')}${more}`, buttons };
 }
 
+const COMMANDS = ['/help', '/status', '/testalert', '/digest', '/tasks', '/done', '/groups', '/mute', '/unmute', '/ask'];
+const SAFE_TO_CORRECT = new Set(['/help', '/status', '/digest', '/tasks', '/groups', '/ask']);
+
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // swapped letters
+    }
+  }
+  return d[a.length][b.length];
+}
+/** The one command within a small typo distance, or null if none or ambiguous. */
+function closestCommand(cmd) {
+  const scored = COMMANDS.map((c) => [c, editDistance(cmd, c)]).sort((x, y) => x[1] - y[1]);
+  const [best, second] = scored;
+  const limit = best[0].length <= 5 ? 1 : 2;
+  if (best[1] > limit) return null;
+  if (second && second[1] === best[1]) {
+    // A tie: prefer the one command that the typo is the start of (/task → /tasks).
+    const tied = scored.filter((s) => s[1] === best[1] && (s[0].startsWith(cmd) || cmd.startsWith(s[0])));
+    return tied.length === 1 ? tied[0][0] : null;
+  }
+  return best[0];
+}
+
 async function handleCommand(msg) {
   const text = (msg.text || '').trim();
   const from = String(msg.chat.id);
   if (!text.startsWith('/')) return;
   const [cmdRaw, ...rest] = text.split(/\s+/);
-  const cmd = cmdRaw.split('@')[0].toLowerCase();
+  let cmd = cmdRaw.split('@')[0].toLowerCase();
   const arg = rest.join(' ').trim();
+
+  // Typos: run the intended command when it only reads ("/diget" → /digest); for
+  // ones that change something, ask instead of guessing.
+  let typo = null;
+  if (cmd !== '/start' && !COMMANDS.includes(cmd)) {
+    const near = closestCommand(cmd);
+    if (near && SAFE_TO_CORRECT.has(near)) cmd = near;
+    else typo = near;
+  }
 
   if (cmd === '/start') {
     const existing = await resolveChatId();
@@ -382,7 +419,7 @@ async function handleCommand(msg) {
       break;
     }
     default:
-      await reply('I don\'t know that one. Send /help for the list.');
+      await reply(typo ? `Did you mean ${typo}${arg ? ` ${esc(arg)}` : ''}?` : 'I don\'t know that one. Send /help for the list.');
       break;
   }
 }
