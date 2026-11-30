@@ -130,19 +130,12 @@ $('#themeBtn').onclick = () => {
 $('#logoutBtn').onclick = async () => { await fetch('/logout', { method: 'POST' }); location.href = '/login'; };
 $('#sendBtn').innerHTML = sf(P.up, 'sf', 2.4);
 
-/* Top controls adapt to what sits under them: clear glass over the wallpaper,
-   regular glass once the content sheet scrolls beneath. */
-const topEls = ['#status', '#themeBtn', '#logoutBtn'].map((s) => $(s));
+/* Content floats on the wallpaper, so the top controls stay clear glass; the
+   scroll-edge effects switch on once content passes under the floating bars. */
 function adaptTop() {
   const sh = $('.view.active .sheet');
-  const over = sh ? sh.getBoundingClientRect().top < 64 : false;
-  $('#edgeTop').classList.toggle('on', over);
+  $('#edgeTop').classList.toggle('on', sh ? sh.getBoundingClientRect().top < 64 : false);
   $('#edgeBottom').classList.toggle('on', sh ? sh.getBoundingClientRect().top < innerHeight - 100 : false);
-  topEls.forEach((el) => {
-    if (el.classList.contains('clear') === !over) return;
-    el.classList.toggle('clear', !over);
-    LiquidGlass.refresh(el);
-  });
 }
 addEventListener('scroll', () => requestAnimationFrame(adaptTop), { passive: true });
 
