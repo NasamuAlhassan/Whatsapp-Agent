@@ -105,7 +105,7 @@ async function getSummaries(limit = 30) {
 
 // ── Tasks ────────────────────────────────────────────────────────────────────
 
-/** @returns {Promise<{inserted:boolean}>} */
+/** @returns {Promise<{inserted:boolean, id:number|null}>} */
 async function addTask(t) {
   const r = await db.run(
     `INSERT OR IGNORE INTO tasks (text, deadline_text, due_at, source_group, source_sender, dedupe_key, created_at)
@@ -113,7 +113,33 @@ async function addTask(t) {
     [t.text, t.deadlineText || null, t.dueAt || null, t.sourceGroup || null, t.sourceSender || null,
      normKey(t.text, t.sourceGroup), Date.now()]
   );
-  return { inserted: r.rowsAffected > 0 };
+  const inserted = r.rowsAffected > 0;
+  return { inserted, id: inserted && r.lastInsertRowid != null ? Number(r.lastInsertRowid) : null };
+}
+async function getTask(id) { return db.get('SELECT * FROM tasks WHERE id = ?', [id]); }
+
+// ── Overview (dashboard home + /status) ──────────────────────────────────────
+
+async function overview() {
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  const since = d.getTime();
+  const now = Date.now();
+  const [today, important, open, groups, muted, last, upcoming] = await Promise.all([
+    db.get('SELECT COUNT(*) AS c FROM messages WHERE ts >= ?', [since]),
+    db.get('SELECT COUNT(*) AS c FROM messages WHERE ts >= ? AND relevant = 1', [since]),
+    db.get('SELECT COUNT(*) AS c FROM tasks WHERE completed = 0'),
+    db.get('SELECT COUNT(*) AS c FROM groups'),
+    db.get('SELECT COUNT(*) AS c FROM groups WHERE muted = 1'),
+    db.get('SELECT MAX(created_at) AS t FROM summaries'),
+    db.all(`SELECT * FROM tasks WHERE completed = 0 AND due_at IS NOT NULL AND due_at > ?
+             ORDER BY due_at ASC LIMIT 6`, [now - 3600000]),
+  ]);
+  const n = (row, k = 'c') => (row && row[k] != null ? Number(row[k]) : 0);
+  return {
+    messagesToday: n(today), importantToday: n(important), openTasks: n(open),
+    groups: n(groups), mutedGroups: n(muted), lastDigestAt: last && last.t ? Number(last.t) : null,
+    upcoming,
+  };
 }
 async function getTasks({ onlyOpen = false } = {}) {
   return db.all(
@@ -158,7 +184,7 @@ module.exports = {
   saveMessage, setAnalysis, markAlerted, getUndigested, markDigested, recentMessages,
   messagesForQuestion, messageCountToday, purgeOld,
   saveSummary, getSummaries,
-  addTask, getTasks, setTaskCompleted, tasksNeedingReminder, setReminderStage,
+  addTask, getTask, getTasks, setTaskCompleted, tasksNeedingReminder, setReminderStage, overview,
   addNews, getNews,
   getTelegramChatId, saveTelegramChatId,
 };

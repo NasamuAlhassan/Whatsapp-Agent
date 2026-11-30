@@ -21,7 +21,7 @@ app.use((req, res, next) => {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'",
   });
   next();
 });
@@ -69,6 +69,9 @@ function tooMany(ip) {
 
 app.get('/healthz', (req, res) => res.type('text').send('ok'));
 
+// Design-system assets (CSS, wallpaper renderer, glass engine). Not sensitive, so no login needed.
+app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: 0, index: false }));
+
 app.get('/login', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'login.html')));
 app.post('/login', (req, res) => {
   const ip = req.ip;
@@ -107,6 +110,11 @@ app.get('/api/status', requireAuth, wrap(async () => {
     userName: config.USER_NAME,
   };
 }));
+app.get('/api/overview', requireAuth, wrap(async () => ({
+  ...(await store.overview()),
+  userName: config.USER_NAME,
+  digestEveryMinutes: config.DIGEST_INTERVAL_MINUTES,
+})));
 app.get('/api/link', requireAuth, wrap(async () => {
   const s = require('./whatsapp').getState();
   return { connected: s.connected, qr: s.qr, pairingCode: s.pairingCode };

@@ -48,6 +48,9 @@ const config = Object.freeze({
 
   // Server
   PORT: int(process.env.PORT, 3000),
+  // Public address of the dashboard, used for "Open dashboard" buttons in Telegram.
+  // Render provides RENDER_EXTERNAL_URL automatically.
+  PUBLIC_URL: (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, ''),
   DASHBOARD_PASSWORD: process.env.DASHBOARD_PASSWORD || '',
   ALLOW_NO_AUTH: bool(process.env.ALLOW_NO_AUTH), // local development only
   SESSION_SECRET: process.env.SESSION_SECRET || '',

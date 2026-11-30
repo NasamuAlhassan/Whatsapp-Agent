@@ -1,5 +1,9 @@
 // Telegram delivery + remote control, using plain HTTPS (fetch). No bot library, so
 // TELEGRAM_API_BASE can point at a relay if the host cannot reach api.telegram.org.
+//
+// Message design: every message has the same shape. A monospace tag (ACADEMIC, DIGEST,
+// REMINDER) and a bold title on top, the key facts in short labelled lines, the original
+// text in a collapsible quote, and action buttons underneath. No emojis.
 const config = require('../config');
 const store = require('./store');
 
@@ -32,6 +36,39 @@ async function api(method, body, { form = false, timeoutMs = 35000 } = {}) {
 }
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const stripTags = (s) => String(s).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+// ── Time formatting (user's local time) ──────────────────────────────────────
+
+const TZ = config.TZ_OFFSET_MINUTES * 60000;
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const pad = (n) => String(n).padStart(2, '0');
+const local = (ms) => new Date(ms + TZ);
+
+function clock(ms) { const d = local(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; }
+function sameLocalDay(a, b) { return local(a).toISOString().slice(0, 10) === local(b).toISOString().slice(0, 10); }
+/** "Today, 17:00" / "Tomorrow, 09:00" / "Fri 4 Dec, 10:00" */
+function when(ms) {
+  const now = Date.now();
+  if (sameLocalDay(ms, now)) return `Today, ${clock(ms)}`;
+  if (sameLocalDay(ms, now + 86400000)) return `Tomorrow, ${clock(ms)}`;
+  if (sameLocalDay(ms, now - 86400000)) return `Yesterday, ${clock(ms)}`;
+  const d = local(ms);
+  return `${DOW[d.getUTCDay()]} ${d.getUTCDate()} ${MON[d.getUTCMonth()]}, ${clock(ms)}`;
+}
+const lowerDay = (s) => s.replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase());
+/** "in 3 hours" / "in 2 days" / "45 min ago" */
+function relative(ms) {
+  const diff = ms - Date.now();
+  const mins = Math.round(Math.abs(diff) / 60000);
+  let s;
+  if (mins < 1) return 'now';
+  if (mins < 60) s = `${mins} min`;
+  else if (mins < 36 * 60) { const h = Math.round(mins / 60); s = `${h} hour${h === 1 ? '' : 's'}`; }
+  else { const d = Math.round(mins / 1440); s = `${d} day${d === 1 ? '' : 's'}`; }
+  return diff >= 0 ? `in ${s}` : `${s} ago`;
+}
 
 // ── Quiet hours: never dropped, just delivered without a sound ───────────────
 
@@ -40,7 +77,7 @@ function toMinutes(str) {
   return (h || 0) * 60 + (m || 0);
 }
 function isQuietHours() {
-  const d = new Date(Date.now() + config.TZ_OFFSET_MINUTES * 60000);
+  const d = local(Date.now());
   const now = d.getUTCHours() * 60 + d.getUTCMinutes();
   const a = toMinutes(config.QUIET_START);
   const b = toMinutes(config.QUIET_END);
@@ -55,34 +92,36 @@ async function resolveChatId() {
   return chatId;
 }
 
-function chunk(text, max = 3900) {
-  if (text.length <= max) return [text];
-  const parts = [];
-  let cur = '';
-  for (const line of text.split('\n')) {
-    if ((cur + '\n' + line).length > max) { parts.push(cur); cur = line.slice(0, max); }
-    else cur = cur ? cur + '\n' + line : line;
-  }
-  if (cur) parts.push(cur);
-  return parts;
-}
+const dashboardButton = () =>
+  /^https:\/\//.test(config.PUBLIC_URL) ? [{ text: 'Open dashboard', url: config.PUBLIC_URL }] : [];
 
-async function sendHtml(text, { silent } = {}) {
+/**
+ * Send one HTML message. If Telegram rejects the formatting, resend as plain text
+ * so an alert is never lost to a markup problem.
+ * @param {string} text
+ * @param {{silent?:boolean, buttons?:Array<Array<object>>}} [opts]
+ */
+async function sendHtml(text, { silent, buttons } = {}) {
   if (!enabled) return false;
   const id = await resolveChatId();
-  if (!id) { console.warn(`[${ts()}] [telegram] no chat id yet — send /start to your bot`); return false; }
-  const disable_notification = silent ?? isQuietHours();
-  let ok = true;
-  for (const part of chunk(text)) {
-    try {
-      await api('sendMessage', { chat_id: id, text: part, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification });
-    } catch (err) {
-      ok = false;
-      console.error(`[${ts()}] [telegram] send failed: ${err.message}`);
+  if (!id) { console.warn(`[${ts()}] [telegram] no chat id yet. Send /start to your bot.`); return false; }
+  const rows = (buttons || []).filter((r) => r && r.length);
+  const base = {
+    chat_id: id,
+    disable_notification: silent ?? isQuietHours(),
+    link_preview_options: { is_disabled: true },
+    ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
+  };
+  try {
+    await api('sendMessage', { ...base, text: text.slice(0, 4096), parse_mode: 'HTML' });
+    return true;
+  } catch (err) {
+    if (err.code === 400 && /parse|entit|tag/i.test(err.message)) {
+      try { await api('sendMessage', { ...base, text: stripTags(text).slice(0, 4096) }); return true; } catch {}
     }
-    await new Promise((r) => setTimeout(r, 250));
+    console.error(`[${ts()}] [telegram] send failed: ${err.message}`);
+    return false;
   }
-  return ok;
 }
 
 async function sendFile(buffer, fileName, captionHtml, { silent } = {}) {
@@ -103,61 +142,123 @@ async function sendFile(buffer, fileName, captionHtml, { silent } = {}) {
   }
 }
 
-const CATEGORY_LABEL = {
-  academic: 'Academic', schedule: 'Schedule', opportunity: 'Opportunity',
-  payment: 'Payment', document: 'Document', other: 'Notice', general: 'Notice',
-};
+// ── Message templates ────────────────────────────────────────────────────────
 
-function fmtWhen(msTs) {
-  return new Date(msTs + config.TZ_OFFSET_MINUTES * 60000).toISOString().slice(0, 16).replace('T', ' ');
+const LABEL = {
+  academic: 'ACADEMIC', schedule: 'SCHEDULE', opportunity: 'OPPORTUNITY',
+  payment: 'PAYMENT', document: 'DOCUMENT', other: 'NOTICE', general: 'NOTICE',
+};
+const tag = (s) => `<code>${s}</code>`;
+const quote = (html, long) => `<blockquote${long ? ' expandable' : ''}>${html}</blockquote>`;
+
+/** Caption for a forwarded document. */
+function fileCaption(msg) {
+  return `${tag('DOCUMENT')}  <b>${esc(msg.chatName)}</b>\n<i>${esc(msg.senderName)}, ${when(msg.ts)}</i>` +
+    (msg.body ? `\n\n${esc(msg.body.slice(0, 600))}` : '');
 }
 
 /** Instant alert for one relevant message. */
-async function sendAlert(msg, assessment) {
-  const label = CATEGORY_LABEL[assessment?.category] || 'Notice';
-  const ageMin = Math.round((Date.now() - msg.ts) / 60000);
-  const late = ageMin > 15 ? `\n<i>Received while offline, ${ageMin >= 120 ? Math.round(ageMin / 60) + ' hours' : ageMin + ' minutes'} ago</i>` : '';
-  let text = `<b>${label}</b> | ${esc(msg.chatName)}\n<i>${esc(msg.senderName)}, ${fmtWhen(msg.ts)}</i>${late}\n`;
-  if (assessment?.summary) text += `\n<b>${esc(assessment.summary)}</b>\n`;
+async function sendAlert(msg, assessment, { taskId = null } = {}) {
+  const label = LABEL[assessment?.category] || 'NOTICE';
   const body = (msg.body || '').trim();
-  if (body) text += `\n${esc(body.length > 1500 ? body.slice(0, 1500) + '...' : body)}`;
-  if (msg.fileName) text += `\nAttachment: ${esc(msg.fileName)}`;
-  if (assessment?.task?.text) {
-    text += `\n\n<b>To do:</b> ${esc(assessment.task.text)}`;
-    if (assessment.task.deadlineText) text += ` (${esc(assessment.task.deadlineText)})`;
+  const headline = (assessment?.summary || body.split('\n')[0] || msg.fileName || 'New message').trim();
+
+  let text = `${tag(label)}  <b>${esc(msg.chatName)}</b>\n\n<b>${esc(headline)}</b>\n`;
+
+  const facts = [];
+  const task = assessment?.task;
+  if (task?.text) facts.push(`<b>To do</b>  ${esc(task.text)}`);
+  if (task?.dueAt) facts.push(`<b>Due</b>  ${when(task.dueAt)}  <i>(${relative(task.dueAt)})</i>`);
+  else if (task?.deadlineText) facts.push(`<b>Due</b>  ${esc(task.deadlineText)}`);
+  if (msg.fileName) facts.push(`<b>File</b>  ${esc(msg.fileName)}`);
+  if (facts.length) text += `\n${facts.join('\n')}\n`;
+
+  if (body && body !== headline) {
+    const shown = body.length > 1500 ? body.slice(0, 1500) + '...' : body;
+    text += `\n${quote(`<b>${esc(msg.senderName)}</b>  <i>${clock(msg.ts)}</i>\n${esc(shown)}`, shown.length > 300)}`;
+  } else {
+    text += `\n<i>From ${esc(msg.senderName)}, ${clock(msg.ts)}</i>`;
   }
-  return sendHtml(text);
+
+  const age = Date.now() - msg.ts;
+  if (age > 15 * 60000) text += `\n<i>Arrived while you were offline. Sent ${lowerDay(when(msg.ts))}.</i>`;
+
+  const buttons = [];
+  if (taskId) buttons.push([{ text: 'Mark done', callback_data: `done:${taskId}` }]);
+  const row = [{ text: 'Mute this group', callback_data: `mute:${msg.chatId}` }, ...dashboardButton()];
+  if (`mute:${msg.chatId}`.length <= 64) buttons.push(row); else buttons.push(dashboardButton());
+  return sendHtml(text, { buttons });
 }
 
-/** Hourly digest. `groups` = [{chatName, summary, highlights, tasks, messageCount}] */
+/** Periodic digest. `groups` = [{chatName, summary, highlights, tasks, messageCount}] */
 async function sendDigest(groups, { periodStart, periodEnd } = {}) {
-  const hhmm = (t) => new Date(t + config.TZ_OFFSET_MINUTES * 60000).toISOString().slice(11, 16);
-  const range = periodStart && periodEnd ? `${hhmm(periodStart)} to ${hhmm(periodEnd)}` : hhmm(Date.now());
-  let text = `<b>Group digest</b> (${range})\n`;
-  for (const g of groups) {
-    text += `\n<b>${esc(g.chatName)}</b> <i>(${g.messageCount} messages)</i>\n`;
-    if (g.summary) text += `${esc(g.summary)}\n`;
-    for (const h of g.highlights || []) {
-      text += `- ${CATEGORY_LABEL[h.category] || 'Notice'}: ${esc(h.text)}${h.sender ? ` <i>(${esc(h.sender)})</i>` : ''}\n`;
-    }
-    for (const t of g.tasks || []) {
-      text += `- To do: ${esc(t.text)}${t.deadlineText ? ` <i>(${esc(t.deadlineText)})</i>` : ''}\n`;
-    }
+  const range = periodStart && periodEnd ? `${clock(periodStart)} to ${clock(periodEnd)}` : clock(Date.now());
+  const taskCount = groups.reduce((n, g) => n + (g.tasks || []).length, 0);
+  const opps = groups.reduce((n, g) => n + (g.highlights || []).filter((h) => h.category === 'opportunity').length, 0);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const glance = [plural(groups.length, 'group'), taskCount && plural(taskCount, 'new task'), opps && plural(opps, 'opportunity').replace('opportunitys', 'opportunities')]
+    .filter(Boolean).join('  ·  ');
+
+  const header = `${tag('DIGEST')}  <b>What you missed</b>\n<i>${range}  ·  ${glance}</i>\n`;
+
+  // Build self-contained sections so a long digest splits cleanly between groups.
+  const sections = groups.map((g) => {
+    let s = `\n<b>${esc(g.chatName)}</b>  ${tag(`${g.messageCount} msgs`)}\n`;
+    if (g.summary) s += `${esc(g.summary)}\n`;
+    const lines = [
+      ...(g.highlights || []).map((h) => `<b>${(LABEL[h.category] || 'NOTICE').charAt(0) + (LABEL[h.category] || 'NOTICE').slice(1).toLowerCase()}</b>  ${esc(h.text)}${h.sender ? `  ·  <i>${esc(h.sender)}</i>` : ''}`),
+      ...(g.tasks || []).map((t) => `<b>To do</b>  ${esc(t.text)}${t.dueAt ? `  ·  <i>${when(t.dueAt)}</i>` : t.deadlineText ? `  ·  <i>${esc(t.deadlineText)}</i>` : ''}`),
+    ];
+    if (lines.length) s += quote(lines.join('\n'), lines.length > 3);
+    return s;
+  });
+
+  const parts = [];
+  let cur = header;
+  for (const s of sections) {
+    if ((cur + s).length > 3800) { parts.push(cur); cur = s.trimStart(); } else cur += s;
   }
+  parts.push(cur);
+
   lastDigestAt = Date.now();
-  return sendHtml(text);
+  let ok = true;
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const buttons = last ? [[{ text: 'Open tasks', callback_data: 'tasks' }, ...dashboardButton()]] : [];
+    ok = (await sendHtml(parts[i], { buttons })) && ok;
+  }
+  return ok;
 }
 
 async function sendReminder(task, hoursLeft) {
-  const left = hoursLeft >= 3 ? `${Math.round(hoursLeft)} hours` : `${Math.max(1, Math.round(hoursLeft * 60))} minutes`;
-  return sendHtml(
-    `<b>Reminder: due in about ${left}</b>\n${esc(task.text)}\n<i>${esc(task.source_group || '')}${task.deadline_text ? ', ' + esc(task.deadline_text) : ''}</i>\n\nMark done: /done ${task.id}`
-  );
+  const due = task.due_at ? when(task.due_at) : esc(task.deadline_text || '');
+  const text =
+    `${tag('REMINDER')}  <b>Due ${task.due_at ? relative(task.due_at) : 'soon'}</b>\n\n` +
+    `<b>${esc(task.text)}</b>\n\n` +
+    `<b>Due</b>  ${due}\n` +
+    (task.source_group ? `<b>From</b>  ${esc(task.source_group)}` : '');
+  return sendHtml(text, { buttons: [[{ text: 'Mark done', callback_data: `done:${task.id}` }]], silent: hoursLeft <= 2 ? false : undefined });
 }
 
-// ── Commands (only from the registered chat) ─────────────────────────────────
+// ── Command replies ──────────────────────────────────────────────────────────
 
-async function reply(text) { return sendHtml(text, { silent: false }); }
+async function reply(text, buttons) { return sendHtml(text, { silent: false, buttons }); }
+
+async function tasksMessage() {
+  const tasks = await store.getTasks({ onlyOpen: true });
+  if (!tasks.length) return { text: `${tag('TASKS')}  <b>All clear</b>\n\nNo open tasks right now.`, buttons: [] };
+  const shown = tasks.slice(0, 15);
+  const lines = shown.map((t) => {
+    const due = t.due_at ? `${when(t.due_at)}, ${relative(t.due_at)}` : t.deadline_text ? esc(t.deadline_text) : 'No date';
+    const overdue = t.due_at && t.due_at < Date.now();
+    return `${tag(`#${t.id}`)} <b>${esc(t.text)}</b>\n      <i>${overdue ? 'Overdue, ' : ''}${due}${t.source_group ? `  ·  ${esc(t.source_group)}` : ''}</i>`;
+  });
+  const more = tasks.length > shown.length ? `\n\n<i>And ${tasks.length - shown.length} more on the dashboard.</i>` : '';
+  const buttons = [];
+  const doneBtns = shown.slice(0, 8).map((t) => ({ text: `Done #${t.id}`, callback_data: `done:${t.id}` }));
+  for (let i = 0; i < doneBtns.length; i += 2) buttons.push(doneBtns.slice(i, i + 2));
+  return { text: `${tag('TASKS')}  <b>${tasks.length} open</b>\n\n${lines.join('\n\n')}${more}`, buttons };
+}
 
 async function handleCommand(msg) {
   const text = (msg.text || '').trim();
@@ -174,7 +275,14 @@ async function handleCommand(msg) {
       return;
     }
     if (!existing) { await store.saveTelegramChatId(from); chatId = from; }
-    await reply(`Connected. Important group messages will arrive instantly, with a digest every ${config.DIGEST_INTERVAL_MINUTES} minutes.\n\nSend /help for commands.`);
+    await reply(
+      `${tag('CONNECTED')}  <b>Group Agent is watching your groups</b>\n\n` +
+      `<b>Instantly</b>  important group messages\n` +
+      `<b>Every ${config.DIGEST_INTERVAL_MINUTES} min</b>  a digest of what you missed\n` +
+      `<b>Before deadlines</b>  reminders at 24 hours and 2 hours\n\n` +
+      `<i>Try /tasks, /status or /help.</i>`,
+      [dashboardButton()]
+    );
     return;
   }
   if (String(chatId) !== from) return; // ignore everyone else
@@ -183,13 +291,29 @@ async function handleCommand(msg) {
   switch (cmd) {
     case '/help':
       await reply(
-        '<b>Commands</b>\n/status: connection and counts\n/digest: run a digest now\n/testalert: send a test push alert\n/tasks: open tasks\n/done &lt;id&gt;: mark a task done\n' +
-        '/groups: list groups\n/mute &lt;name&gt;: stop watching a group\n/unmute &lt;name&gt;\n/ask &lt;question&gt;: ask about recent group messages'
+        `${tag('HELP')}  <b>Commands</b>\n\n` +
+        `/status  connection and today's numbers\n` +
+        `/tasks  open tasks with deadlines\n` +
+        `/digest  run a digest now\n` +
+        `/ask  question about your groups\n` +
+        `/groups  groups being watched\n` +
+        `/mute  name, to stop watching a group\n` +
+        `/unmute  name\n` +
+        `/done  task number\n` +
+        `/testalert  test the push alert`
       );
       break;
     case '/status': {
-      const n = await store.messageCountToday();
-      await reply(`<b>Status</b>\nWhatsApp: ${waConnected ? 'connected' : 'disconnected'}\nGroup messages today: ${n}\nLast digest: ${lastDigestAt ? fmtWhen(lastDigestAt) : 'none yet'}`);
+      const o = await store.overview();
+      await reply(
+        `${tag('STATUS')}  <b>${waConnected ? 'All systems running' : 'WhatsApp is disconnected'}</b>\n\n` +
+        `<code>WhatsApp </code> ${waConnected ? 'connected' : 'disconnected'}\n` +
+        `<code>Today    </code> ${o.messagesToday} group messages, ${o.importantToday} important\n` +
+        `<code>Tasks    </code> ${o.openTasks} open\n` +
+        `<code>Groups   </code> ${o.groups} watched${o.mutedGroups ? `, ${o.mutedGroups} muted` : ''}\n` +
+        `<code>Digest   </code> every ${config.DIGEST_INTERVAL_MINUTES} min${lastDigestAt ? `, last at ${clock(lastDigestAt)}` : ''}`,
+        [dashboardButton()]
+      );
       break;
     }
     case '/testalert': {
@@ -200,60 +324,113 @@ async function handleCommand(msg) {
       break;
     }
     case '/digest':
-      await reply('Running a digest.');
+      await reply(`<i>Putting your digest together...</i>`);
       await digest.runDigest({ force: true });
       break;
     case '/tasks': {
-      const tasks = await store.getTasks({ onlyOpen: true });
-      if (!tasks.length) { await reply('No open tasks.'); break; }
-      await reply('<b>Open tasks</b>\n' + tasks.slice(0, 30).map((t) =>
-        `${t.id}. ${esc(t.text)}${t.due_at ? ` <i>(due ${fmtWhen(t.due_at)})</i>` : t.deadline_text ? ` <i>(${esc(t.deadline_text)})</i>` : ''}`
-      ).join('\n') + '\n\n/done &lt;id&gt; to tick one off');
+      const m = await tasksMessage();
+      await reply(m.text, m.buttons);
       break;
     }
     case '/done': {
-      const id = parseInt(arg, 10);
-      if (!id) { await reply('Usage: /done &lt;task id&gt;'); break; }
+      const id = parseInt(arg.replace('#', ''), 10);
+      if (!id) { await reply('Usage: /done 12'); break; }
       await store.setTaskCompleted(id, true);
-      await reply(`Task ${id} marked done.`);
+      await reply(`${tag('DONE')}  Task #${id} marked done.`);
       break;
     }
     case '/groups': {
       const gs = await store.listGroups();
-      await reply(gs.length ? '<b>Groups</b>\n' + gs.map((g) => `- ${esc(g.name)}${g.muted ? ' (muted)' : g.pinned ? ' (pinned)' : ''}`).join('\n') : 'No groups seen yet.');
+      if (!gs.length) { await reply('No groups seen yet.'); break; }
+      const active = gs.filter((g) => !g.muted).sort((a, b) => b.recent_count - a.recent_count);
+      const lines = active.slice(0, 25).map((g) => `${g.pinned ? '<b>' : ''}${esc(g.name)}${g.pinned ? '</b>' : ''}  <i>${g.recent_count} today</i>`);
+      await reply(
+        `${tag('GROUPS')}  <b>${active.length} watched</b>${gs.length - active.length ? `, ${gs.length - active.length} muted` : ''}\n\n` +
+        `${lines.join('\n')}${active.length > 25 ? `\n<i>And ${active.length - 25} more.</i>` : ''}\n\n` +
+        `<i>Mute a noisy group with /mute and part of its name.</i>`
+      );
       break;
     }
     case '/mute':
     case '/unmute': {
-      if (!arg) { await reply(`Usage: ${cmd} &lt;part of group name&gt;`); break; }
+      if (!arg) { await reply(`Usage: ${cmd} part of the group name`); break; }
       const n = await store.setGroupFlagByName(arg, 'muted', cmd === '/mute');
-      await reply(n ? `${cmd === '/mute' ? 'Muted' : 'Unmuted'} ${n} group(s) matching "${esc(arg)}".` : `No group matches "${esc(arg)}".`);
+      await reply(n ? `${tag(cmd === '/mute' ? 'MUTED' : 'UNMUTED')}  ${n} group${n === 1 ? '' : 's'} matching "${esc(arg)}".` : `No group matches "${esc(arg)}".`);
       break;
     }
     case '/ask': {
-      if (!arg) { await reply('Usage: /ask &lt;question&gt;'); break; }
+      if (!arg) { await reply('Usage: /ask When is the DCIT201 quiz?'); break; }
       const analyzer = require('./analyzer');
       const answer = await analyzer.askQuestion(arg, await store.messagesForQuestion());
-      await reply(esc(answer));
+      await reply(`${tag('ANSWER')}  <i>${esc(arg)}</i>\n\n${esc(answer)}`);
       break;
     }
     default:
+      await reply('I don\'t know that one. Send /help for the list.');
       break;
   }
 }
+
+// ── Button presses ───────────────────────────────────────────────────────────
+
+async function answer(cq, text) {
+  try { await api('answerCallbackQuery', { callback_query_id: cq.id, text: text || '' }); } catch {}
+}
+/** Replace one pressed button with a confirmation, keeping the rest of the keyboard. */
+async function markButton(cq, data, newText, newData = 'noop') {
+  const rows = cq.message?.reply_markup?.inline_keyboard;
+  if (!rows) return;
+  const updated = rows.map((r) => r.map((b) => (b.callback_data === data ? { text: newText, callback_data: newData } : b)));
+  try {
+    await api('editMessageReplyMarkup', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, reply_markup: { inline_keyboard: updated } });
+  } catch {}
+}
+
+async function handleCallback(cq) {
+  if (!cq.message || String(cq.message.chat.id) !== String(await resolveChatId())) return answer(cq);
+  const data = String(cq.data || '');
+  const [action, ...restParts] = data.split(':');
+  const value = restParts.join(':');
+
+  if (action === 'done' || action === 'undo') {
+    const id = parseInt(value, 10);
+    const done = action === 'done';
+    await store.setTaskCompleted(id, done);
+    await markButton(cq, data, done ? `Done. Undo #${id}` : 'Mark done', done ? `undo:${id}` : `done:${id}`);
+    require('./bus').toDashboard({ type: 'tasks_changed' });
+    return answer(cq, done ? `Task #${id} marked done` : `Task #${id} reopened`);
+  }
+  if (action === 'mute' || action === 'unmute') {
+    const muted = action === 'mute';
+    await store.setGroupFlag(value, 'muted', muted);
+    const g = await store.getGroup(value);
+    await markButton(cq, data, muted ? 'Muted. Undo' : 'Mute this group', muted ? `unmute:${value}` : `mute:${value}`);
+    require('./bus').toDashboard({ type: 'groups_changed' });
+    return answer(cq, `${muted ? 'Muted' : 'Unmuted'} ${g ? g.name : 'group'}`);
+  }
+  if (action === 'tasks') {
+    await answer(cq);
+    const m = await tasksMessage();
+    return reply(m.text, m.buttons);
+  }
+  return answer(cq);
+}
+
+// ── Polling ──────────────────────────────────────────────────────────────────
 
 async function pollLoop() {
   let backoff = 2000;
   while (polling) {
     try {
-      const updates = await api('getUpdates', { offset: pollOffset, timeout: 25, allowed_updates: ['message'] }, { timeoutMs: 40000 });
+      const updates = await api('getUpdates', { offset: pollOffset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, { timeoutMs: 40000 });
       backoff = 2000;
       for (const u of updates || []) {
         pollOffset = u.update_id + 1;
         if (u.message) handleCommand(u.message).catch((e) => console.error(`[${ts()}] [telegram] command error: ${e.message}`));
+        if (u.callback_query) handleCallback(u.callback_query).catch((e) => console.error(`[${ts()}] [telegram] button error: ${e.message}`));
       }
     } catch (err) {
-      if (err.code === 409) console.error(`[${ts()}] [telegram] another process is polling this bot token — stop the old deployment`);
+      if (err.code === 409) console.error(`[${ts()}] [telegram] another process is polling this bot token. Stop the other copy.`);
       else if (err.name !== 'TimeoutError') console.error(`[${ts()}] [telegram] poll error: ${err.message}`);
       await new Promise((r) => setTimeout(r, backoff));
       backoff = Math.min(backoff * 2, 60000);
@@ -262,12 +439,28 @@ async function pollLoop() {
 }
 
 async function start() {
-  if (!enabled) { console.warn(`[${ts()}] [telegram] no TELEGRAM_BOT_TOKEN — alerts are disabled`); return; }
+  if (!enabled) { console.warn(`[${ts()}] [telegram] no TELEGRAM_BOT_TOKEN. Alerts are disabled.`); return; }
   await resolveChatId();
   if (!chatId) console.warn(`[${ts()}] [telegram] open your bot in Telegram and send /start to activate delivery`);
-  if (config.TELEGRAM_POLLING) { polling = true; pollLoop(); }
+  if (config.TELEGRAM_POLLING) {
+    polling = true;
+    pollLoop();
+    // Show the command list in Telegram's menu button.
+    api('setMyCommands', { commands: [
+      { command: 'tasks', description: 'Open tasks and deadlines' },
+      { command: 'status', description: 'Connection and today\'s numbers' },
+      { command: 'digest', description: 'Run a digest now' },
+      { command: 'ask', description: 'Ask about your groups' },
+      { command: 'groups', description: 'Groups being watched' },
+      { command: 'help', description: 'All commands' },
+    ] }).catch(() => {});
+  }
 }
 function stop() { polling = false; }
 function setConnected(v) { waConnected = !!v; }
 
-module.exports = { start, stop, setConnected, sendHtml, sendFile, sendAlert, sendDigest, sendReminder, isQuietHours, esc, enabled };
+module.exports = {
+  start, stop, setConnected, sendHtml, sendFile, sendAlert, sendDigest, sendReminder,
+  fileCaption, isQuietHours, esc, enabled,
+  _test: { when, relative, tasksMessage },
+};
