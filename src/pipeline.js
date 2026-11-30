@@ -6,6 +6,7 @@ const store = require('./store');
 const analyzer = require('./analyzer');
 const relevance = require('./relevance');
 const telegram = require('./telegram');
+const ntfy = require('./ntfy');
 const bus = require('./bus');
 
 const ts = () => new Date().toTimeString().slice(0, 8);
@@ -71,6 +72,8 @@ async function handleMessage(m, download, { historical = false } = {}) {
     if (relevant) {
       const ok = await telegram.sendAlert(m, assessment ? { ...assessment, category: cat } : { category: cat, summary: '' });
       if (ok) await store.markAlerted(m.id);
+      // Critical items also go out on the loud second channel (ntfy), if configured.
+      if (ntfy.isCritical(m, assessment)) ntfy.notifyCritical(m, assessment).catch(() => {});
 
       if (assessment?.task) {
         const { inserted } = await store.addTask({ ...assessment.task, sourceGroup: m.chatName, sourceSender: m.senderName });
