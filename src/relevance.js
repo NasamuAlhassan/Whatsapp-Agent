@@ -87,7 +87,9 @@ function guessCategory(lower, isDoc) {
 }
 
 const MIN_AI_SCORE = 2;     // worth an AI check
-const DIRECT_ALERT_SCORE = 5; // alert on heuristics alone when the AI is unavailable
+// When the AI is unavailable, alert on keywords alone. Missing a deadline costs far more
+// than one extra alert, so this bar is deliberately low ("assignment ... 9PM" scores 3).
+const DIRECT_ALERT_SCORE = 3;
 
 function isMutedName(name) {
   const n = (name || '').toLowerCase();
