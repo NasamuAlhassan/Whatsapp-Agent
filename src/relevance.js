@@ -42,6 +42,13 @@ function includesAny(lower, words) {
   return n;
 }
 
+// "MATH220", "math 220" and "Math-220" all count as the course MATH220.
+const courseRes = config.COURSE_CODES.map((c) => {
+  const m = c.match(/^([A-Z]+)(\d{3}[A-Z]?)$/);
+  return m ? new RegExp(`(?<![a-z0-9])${m[1]}[\\s-]?${m[2]}(?![a-z0-9])`, 'i') : null;
+}).filter(Boolean);
+const mentionsMyCourse = (body) => courseRes.some((re) => re.test(body));
+
 /**
  * @param {{body:string, msgType:string, fileName?:string, mentionsMe?:boolean}} m
  * @returns {{score:number, category:string}}
@@ -63,6 +70,7 @@ function score(m) {
     if (URL_RE.test(body)) s += 1;
   }
   if (m.mentionsMe) s += 2;
+  if (mentionsMyCourse(body)) s += 3;
   if (words > 120) s -= 1; // long rambles are usually chatter or forwards
 
   return { score: Math.max(0, s), category: guessCategory(lower, isDoc) };
