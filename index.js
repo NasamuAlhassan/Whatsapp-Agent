@@ -13,6 +13,7 @@ async function main() {
 
   await require('./src/server').start();
   log(`Dashboard on http://localhost:${config.PORT}`);
+  keepAwake();
 
   await require('./src/telegram').start();
   require('./src/digest').start();
@@ -24,6 +25,25 @@ async function main() {
   } catch (err) {
     console.error(`[${ts()}] WhatsApp failed to start: ${err.message}`);
   }
+}
+
+// Free hosts (Render) stop an instance after ~15 minutes without inbound HTTP traffic,
+// and a stopped agent misses group messages. Request our own public URL every 10
+// minutes so the platform sees traffic. KEEP_AWAKE=0 turns it off.
+function keepAwake() {
+  const url = config.PUBLIC_URL;
+  if (!/^https:\/\//.test(url) || process.env.KEEP_AWAKE === '0') return;
+  let failures = 0;
+  setInterval(async () => {
+    try {
+      const r = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      failures = 0;
+    } catch (err) {
+      if (++failures <= 3) console.error(`[${ts()}] keep-awake ping failed: ${err.message}`);
+    }
+  }, 10 * 60000);
+  log(`Keep-awake ping on: ${url}/healthz every 10 min`);
 }
 
 let shuttingDown = false;
