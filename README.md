@@ -1,6 +1,5 @@
 ---
 title: WA Agent
-emoji: 📱
 colorFrom: green
 colorTo: blue
 sdk: docker

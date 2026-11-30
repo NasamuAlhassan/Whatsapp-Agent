@@ -103,7 +103,10 @@ async function sendFile(buffer, fileName, captionHtml, { silent } = {}) {
   }
 }
 
-const CATEGORY_ICON = { academic: '📚', schedule: '🗓️', opportunity: '🎯', payment: '💳', document: '📎', other: '🔔', general: '🔔' };
+const CATEGORY_LABEL = {
+  academic: 'Academic', schedule: 'Schedule', opportunity: 'Opportunity',
+  payment: 'Payment', document: 'Document', other: 'Notice', general: 'Notice',
+};
 
 function fmtWhen(msTs) {
   return new Date(msTs + config.TZ_OFFSET_MINUTES * 60000).toISOString().slice(0, 16).replace('T', ' ');
@@ -111,17 +114,17 @@ function fmtWhen(msTs) {
 
 /** Instant alert for one relevant message. */
 async function sendAlert(msg, assessment) {
-  const icon = CATEGORY_ICON[assessment?.category] || '🔔';
+  const label = CATEGORY_LABEL[assessment?.category] || 'Notice';
   const ageMin = Math.round((Date.now() - msg.ts) / 60000);
-  const late = ageMin > 15 ? ` · <i>missed while offline, sent ${ageMin >= 120 ? Math.round(ageMin / 60) + 'h' : ageMin + 'm'} ago</i>` : '';
-  let text = `${icon} <b>${esc(msg.chatName)}</b>${late}\n<i>${esc(msg.senderName)} · ${fmtWhen(msg.ts)}</i>\n`;
+  const late = ageMin > 15 ? `\n<i>Received while offline, ${ageMin >= 120 ? Math.round(ageMin / 60) + ' hours' : ageMin + ' minutes'} ago</i>` : '';
+  let text = `<b>${label}</b> | ${esc(msg.chatName)}\n<i>${esc(msg.senderName)}, ${fmtWhen(msg.ts)}</i>${late}\n`;
   if (assessment?.summary) text += `\n<b>${esc(assessment.summary)}</b>\n`;
   const body = (msg.body || '').trim();
-  if (body) text += `\n${esc(body.length > 1500 ? body.slice(0, 1500) + '…' : body)}`;
-  if (msg.fileName) text += `\n📎 ${esc(msg.fileName)}`;
+  if (body) text += `\n${esc(body.length > 1500 ? body.slice(0, 1500) + '...' : body)}`;
+  if (msg.fileName) text += `\nAttachment: ${esc(msg.fileName)}`;
   if (assessment?.task?.text) {
-    text += `\n\n✅ <b>To do:</b> ${esc(assessment.task.text)}`;
-    if (assessment.task.deadlineText) text += ` — <i>${esc(assessment.task.deadlineText)}</i>`;
+    text += `\n\n<b>To do:</b> ${esc(assessment.task.text)}`;
+    if (assessment.task.deadlineText) text += ` (${esc(assessment.task.deadlineText)})`;
   }
   return sendHtml(text);
 }
@@ -129,16 +132,16 @@ async function sendAlert(msg, assessment) {
 /** Hourly digest. `groups` = [{chatName, summary, highlights, tasks, messageCount}] */
 async function sendDigest(groups, { periodStart, periodEnd } = {}) {
   const hhmm = (t) => new Date(t + config.TZ_OFFSET_MINUTES * 60000).toISOString().slice(11, 16);
-  const range = periodStart && periodEnd ? `${hhmm(periodStart)}–${hhmm(periodEnd)}` : hhmm(Date.now());
-  let text = `🤖 <b>Group digest</b> · ${range}\n`;
+  const range = periodStart && periodEnd ? `${hhmm(periodStart)} to ${hhmm(periodEnd)}` : hhmm(Date.now());
+  let text = `<b>Group digest</b> (${range})\n`;
   for (const g of groups) {
-    text += `\n📌 <b>${esc(g.chatName)}</b> <i>(${g.messageCount} msgs)</i>\n`;
+    text += `\n<b>${esc(g.chatName)}</b> <i>(${g.messageCount} messages)</i>\n`;
     if (g.summary) text += `${esc(g.summary)}\n`;
     for (const h of g.highlights || []) {
-      text += `${CATEGORY_ICON[h.category] || '•'} ${esc(h.text)}${h.sender ? ` <i>— ${esc(h.sender)}</i>` : ''}\n`;
+      text += `- ${CATEGORY_LABEL[h.category] || 'Notice'}: ${esc(h.text)}${h.sender ? ` <i>(${esc(h.sender)})</i>` : ''}\n`;
     }
     for (const t of g.tasks || []) {
-      text += `✅ ${esc(t.text)}${t.deadlineText ? ` <i>(${esc(t.deadlineText)})</i>` : ''}\n`;
+      text += `- To do: ${esc(t.text)}${t.deadlineText ? ` <i>(${esc(t.deadlineText)})</i>` : ''}\n`;
     }
   }
   lastDigestAt = Date.now();
@@ -148,7 +151,7 @@ async function sendDigest(groups, { periodStart, periodEnd } = {}) {
 async function sendReminder(task, hoursLeft) {
   const left = hoursLeft >= 3 ? `${Math.round(hoursLeft)} hours` : `${Math.max(1, Math.round(hoursLeft * 60))} minutes`;
   return sendHtml(
-    `⏰ <b>Due in about ${left}</b>\n${esc(task.text)}\n<i>${esc(task.source_group || '')}${task.deadline_text ? ' · ' + esc(task.deadline_text) : ''}</i>\n\nMark done: /done ${task.id}`
+    `<b>Reminder: due in about ${left}</b>\n${esc(task.text)}\n<i>${esc(task.source_group || '')}${task.deadline_text ? ', ' + esc(task.deadline_text) : ''}</i>\n\nMark done: /done ${task.id}`
   );
 }
 
@@ -171,7 +174,7 @@ async function handleCommand(msg) {
       return;
     }
     if (!existing) { await store.saveTelegramChatId(from); chatId = from; }
-    await reply(`✅ Connected. I'll send relevant group messages instantly and a digest every ${config.DIGEST_INTERVAL_MINUTES} min.\n\nSend /help for commands.`);
+    await reply(`Connected. Important group messages will arrive instantly, with a digest every ${config.DIGEST_INTERVAL_MINUTES} minutes.\n\nSend /help for commands.`);
     return;
   }
   if (String(chatId) !== from) return; // ignore everyone else
@@ -180,24 +183,24 @@ async function handleCommand(msg) {
   switch (cmd) {
     case '/help':
       await reply(
-        '<b>Commands</b>\n/status — connection and counts\n/digest — run a digest now\n/tasks — open to-dos\n/done &lt;id&gt; — mark a task done\n' +
-        '/groups — list groups\n/mute &lt;name&gt; — stop watching a group\n/unmute &lt;name&gt;\n/ask &lt;question&gt; — ask about recent group messages'
+        '<b>Commands</b>\n/status: connection and counts\n/digest: run a digest now\n/tasks: open tasks\n/done &lt;id&gt;: mark a task done\n' +
+        '/groups: list groups\n/mute &lt;name&gt;: stop watching a group\n/unmute &lt;name&gt;\n/ask &lt;question&gt;: ask about recent group messages'
       );
       break;
     case '/status': {
       const n = await store.messageCountToday();
-      await reply(`🤖 <b>Status</b>\nWhatsApp: ${waConnected ? 'connected ✅' : 'disconnected ❌'}\nGroup messages today: ${n}\nLast digest: ${lastDigestAt ? fmtWhen(lastDigestAt) : 'none yet'}`);
+      await reply(`<b>Status</b>\nWhatsApp: ${waConnected ? 'connected' : 'disconnected'}\nGroup messages today: ${n}\nLast digest: ${lastDigestAt ? fmtWhen(lastDigestAt) : 'none yet'}`);
       break;
     }
     case '/digest':
-      await reply('Running a digest…');
+      await reply('Running a digest.');
       await digest.runDigest({ force: true });
       break;
     case '/tasks': {
       const tasks = await store.getTasks({ onlyOpen: true });
-      if (!tasks.length) { await reply('📋 No open tasks.'); break; }
-      await reply('📋 <b>Open tasks</b>\n' + tasks.slice(0, 30).map((t) =>
-        `${t.id}. ${esc(t.text)}${t.due_at ? ` — <i>due ${fmtWhen(t.due_at)}</i>` : t.deadline_text ? ` — <i>${esc(t.deadline_text)}</i>` : ''}`
+      if (!tasks.length) { await reply('No open tasks.'); break; }
+      await reply('<b>Open tasks</b>\n' + tasks.slice(0, 30).map((t) =>
+        `${t.id}. ${esc(t.text)}${t.due_at ? ` <i>(due ${fmtWhen(t.due_at)})</i>` : t.deadline_text ? ` <i>(${esc(t.deadline_text)})</i>` : ''}`
       ).join('\n') + '\n\n/done &lt;id&gt; to tick one off');
       break;
     }
@@ -205,19 +208,19 @@ async function handleCommand(msg) {
       const id = parseInt(arg, 10);
       if (!id) { await reply('Usage: /done &lt;task id&gt;'); break; }
       await store.setTaskCompleted(id, true);
-      await reply(`✔️ Task ${id} marked done.`);
+      await reply(`Task ${id} marked done.`);
       break;
     }
     case '/groups': {
       const gs = await store.listGroups();
-      await reply(gs.length ? '👥 <b>Groups</b>\n' + gs.map((g) => `${g.muted ? '🔇' : g.pinned ? '📌' : '•'} ${esc(g.name)}`).join('\n') : 'No groups seen yet.');
+      await reply(gs.length ? '<b>Groups</b>\n' + gs.map((g) => `- ${esc(g.name)}${g.muted ? ' (muted)' : g.pinned ? ' (pinned)' : ''}`).join('\n') : 'No groups seen yet.');
       break;
     }
     case '/mute':
     case '/unmute': {
       if (!arg) { await reply(`Usage: ${cmd} &lt;part of group name&gt;`); break; }
       const n = await store.setGroupFlagByName(arg, 'muted', cmd === '/mute');
-      await reply(n ? `${cmd === '/mute' ? '🔇 Muted' : '🔔 Unmuted'} ${n} group(s) matching “${esc(arg)}”.` : `No group matches “${esc(arg)}”.`);
+      await reply(n ? `${cmd === '/mute' ? 'Muted' : 'Unmuted'} ${n} group(s) matching "${esc(arg)}".` : `No group matches "${esc(arg)}".`);
       break;
     }
     case '/ask': {

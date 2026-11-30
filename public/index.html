@@ -3,182 +3,255 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WA Agent</title>
+<title>Group Agent</title>
 <style>
-  :root{--bg:#0b1411;--card:rgba(255,255,255,.06);--card2:rgba(255,255,255,.1);--b:rgba(255,255,255,.12);--t:#e8f3ee;--t2:#b8cdc3;--m:#7f9a8e;--a:#25d366;--red:#ff6b6b;--amber:#fbbf24;--blue:#60a5fa}
-  :root[data-theme=light]{--bg:#eef5f1;--card:rgba(255,255,255,.75);--card2:rgba(255,255,255,.95);--b:rgba(0,0,0,.1);--t:#10261c;--t2:#31503f;--m:#5b7266;--a:#128c4a;--red:#d63a3a;--amber:#b7791f;--blue:#2563eb}
+  :root{
+    --bg:#f6f7f9;--surface:#fff;--surface2:#f0f2f5;--border:#dfe3e8;--text:#1c2430;--text2:#3b4654;--muted:#667281;
+    --accent:#0f766e;--accent-soft:#e3f2f0;--danger:#b42318;--warn:#a35a00;--ok:#18794e;
+  }
+  :root[data-theme=dark]{
+    --bg:#0f1419;--surface:#161c23;--surface2:#1d252e;--border:#28313b;--text:#e6e9ee;--text2:#c3cad3;--muted:#8b96a3;
+    --accent:#2fa89c;--accent-soft:#16312f;--danger:#f0786b;--warn:#e0a24a;--ok:#4cc38a;
+  }
   *{box-sizing:border-box}
   html,body{height:100%}
-  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--t);font-size:14px;
-    background:radial-gradient(900px 500px at 10% 0%,rgba(37,211,102,.16),transparent),radial-gradient(800px 500px at 95% 100%,rgba(56,189,248,.12),transparent),var(--bg);background-attachment:fixed}
-  .glass{background:var(--card);border:1px solid var(--b);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-radius:16px}
-  header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--bg);background:color-mix(in srgb,var(--bg) 80%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--b)}
-  h1{font-size:16px;margin:0;flex:1}
-  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:12px;background:var(--card);border:1px solid var(--b);color:var(--t2)}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--red)} .dot.on{background:var(--a);box-shadow:0 0 8px var(--a)}
-  button,.btn{font:inherit;color:var(--t);background:var(--card);border:1px solid var(--b);border-radius:10px;padding:7px 12px;cursor:pointer}
-  button:hover{background:var(--card2)} .primary{background:var(--a);color:#04210f;border-color:transparent;font-weight:600}
-  nav{display:flex;gap:6px;padding:10px 16px;overflow-x:auto}
-  nav button{white-space:nowrap;border-radius:99px} nav button.active{background:var(--a);color:#04210f;border-color:transparent;font-weight:600}
-  main{max-width:880px;margin:0 auto;padding:4px 16px 80px}
-  .panel{display:none;flex-direction:column;gap:10px} .panel.active{display:flex}
-  .item{padding:12px 14px} .row{display:flex;gap:8px;align-items:center}
-  .meta{color:var(--m);font-size:12px} .grow{flex:1;min-width:0}
-  .title{font-weight:600} .body{margin-top:6px;white-space:pre-wrap;word-break:break-word;color:var(--t2)}
-  .tag{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--b);color:var(--t2)}
-  .tag.academic{color:var(--blue)} .tag.opportunity{color:var(--a)} .tag.schedule{color:var(--amber)} .tag.payment{color:var(--red)}
-  .item.relevant{border-left:3px solid var(--a)} .item.dim{opacity:.55}
-  .empty{text-align:center;color:var(--m);padding:40px 10px}
-  .overdue{color:var(--red)} .done .text{text-decoration:line-through;opacity:.55}
-  input[type=text],textarea{width:100%;font:inherit;color:var(--t);background:var(--card);border:1px solid var(--b);border-radius:12px;padding:10px 12px;outline:none}
-  input[type=text]:focus,textarea:focus{border-color:var(--a)}
-  .switch{display:inline-flex;gap:6px;align-items:center}
-  #overlay{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:rgba(0,0,0,.6);padding:16px}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  button{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer}
+  button:hover{background:var(--surface2)}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover{filter:brightness(1.08)}
+  input[type=text]{width:100%;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:8px 10px}
+  input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
+
+  .app{display:grid;grid-template-columns:220px 1fr;min-height:100%}
+  aside{background:var(--surface);border-right:1px solid var(--border);padding:20px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+  .brand{font-weight:600;font-size:15px;padding:0 10px 16px}
+  .navbtn{display:block;width:100%;text-align:left;border:0;background:transparent;padding:8px 10px;border-radius:6px;color:var(--text2)}
+  .navbtn:hover{background:var(--surface2)}
+  .navbtn.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .spacer{flex:1}
+  .side-foot{display:flex;flex-direction:column;gap:6px;padding:0 4px}
+  .side-foot button{text-align:left}
+
+  .content{min-width:0}
+  .topbar{display:flex;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--border);background:var(--surface)}
+  .topbar h1{font-size:16px;font-weight:600;margin:0;flex:1}
+  .status{display:inline-flex;align-items:center;gap:8px;color:var(--text2);font-size:13px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--danger)} .dot.on{background:var(--ok)}
+  main{max-width:900px;padding:20px 24px 60px}
+  .panel{display:none} .panel.active{display:block}
+  .toolbar{display:flex;align-items:center;gap:12px;margin-bottom:14px;color:var(--muted);font-size:13px}
+  .toolbar .grow{flex:1}
+  label.check{display:inline-flex;gap:8px;align-items:center;color:var(--text2)}
+
+  .list{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  .row{display:flex;gap:12px;padding:14px 16px;border-bottom:1px solid var(--border);align-items:flex-start}
+  .row:last-child{border-bottom:0}
+  .row.flag{box-shadow:inset 3px 0 0 var(--accent)}
+  .row.quiet .body{color:var(--muted)}
+  .grow{flex:1;min-width:0}
+  .head{display:flex;gap:10px;align-items:baseline}
+  .title{font-weight:600}
+  .time{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+  .sub{color:var(--muted);font-size:12px;margin-top:1px}
+  .body{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text2)}
+  .cat{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+  .cat.academic{color:var(--accent)} .cat.opportunity{color:var(--ok)} .cat.schedule{color:var(--warn)} .cat.payment{color:var(--danger)}
+  .empty{padding:36px 16px;text-align:center;color:var(--muted)}
+  .overdue{color:var(--danger);font-weight:600}
+  .done .title{text-decoration:line-through;color:var(--muted)}
+  .actions{display:flex;gap:6px}
+  .actions button{padding:4px 10px;font-size:13px}
+  .actions button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+  .answer{margin-top:14px;padding:14px 16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;display:none}
+  .askrow{display:flex;gap:8px}
+
+  #overlay{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:rgba(15,20,25,.55);padding:16px}
   #overlay.show{display:grid}
-  #linkCard{max-width:380px;width:100%;padding:22px;text-align:center;background:var(--bg);border:1px solid var(--b);border-radius:20px}
-  #linkCard img{width:100%;max-width:300px;border-radius:12px;background:#fff;padding:8px}
-  .code{font-size:26px;letter-spacing:4px;font-weight:700;margin:10px 0;color:var(--a)}
-  #answer{white-space:pre-wrap}
+  #linkCard{max-width:380px;width:100%;padding:24px;background:var(--surface);border:1px solid var(--border);border-radius:8px;text-align:center}
+  #linkCard h2{margin:0 0 6px;font-size:16px}
+  #linkCard img{width:100%;max-width:300px;background:#fff;padding:8px;border:1px solid var(--border);border-radius:6px}
+  .code{font:600 24px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.2em;margin:10px 0;color:var(--accent)}
+  .muted{color:var(--muted);font-size:13px}
+
+  @media (max-width:760px){
+    .app{grid-template-columns:1fr}
+    aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:10px 12px;gap:4px;border-right:0;border-bottom:1px solid var(--border)}
+    .brand{padding:0 8px 0 4px;width:100%}
+    .navbtn{width:auto}
+    .spacer{display:none}
+    .side-foot{flex-direction:row;margin-left:auto}
+    .topbar,main{padding-left:14px;padding-right:14px}
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>📱 WA Agent</h1>
-  <span class="pill"><span class="dot" id="dot"></span><span id="statusText">connecting…</span></span>
-  <button id="themeBtn" title="Toggle theme" aria-label="Toggle theme">🌓</button>
-  <button id="logoutBtn" title="Sign out" aria-label="Sign out">⎋</button>
-</header>
-<nav id="tabs">
-  <button data-tab="feed" class="active">Feed</button>
-  <button data-tab="digest">Digests</button>
-  <button data-tab="tasks">Tasks</button>
-  <button data-tab="groups">Groups</button>
-  <button data-tab="ask">Ask AI</button>
-</nav>
-<main>
-  <section class="panel active" id="p-feed">
-    <div class="row"><label class="switch"><input type="checkbox" id="onlyRel" checked> Only important</label><span class="grow"></span><span class="meta" id="todayCount"></span></div>
-    <div id="feedList"></div>
-  </section>
-  <section class="panel" id="p-digest">
-    <div class="row"><span class="meta grow" id="digestInfo"></span><button id="runDigest">Run digest now</button></div>
-    <div id="digestList"></div>
-  </section>
-  <section class="panel" id="p-tasks"><div id="taskList"></div></section>
-  <section class="panel" id="p-groups">
-    <div class="meta">Muted groups are ignored completely. Pinned groups sort first.</div>
-    <div id="groupList"></div>
-  </section>
-  <section class="panel" id="p-ask">
-    <div class="meta">Ask about the last 7 days of group messages — e.g. “When is the DSA assignment due?”</div>
-    <div class="row"><input type="text" id="q" placeholder="Ask anything…"><button class="primary" id="askBtn">Ask</button></div>
-    <div class="glass item" id="answerBox" style="display:none"><div id="answer"></div></div>
-  </section>
-</main>
+<div class="app">
+  <aside>
+    <div class="brand">Group Agent</div>
+    <nav id="tabs" style="display:contents">
+      <button class="navbtn active" data-tab="feed">Feed</button>
+      <button class="navbtn" data-tab="digest">Digests</button>
+      <button class="navbtn" data-tab="tasks">Tasks</button>
+      <button class="navbtn" data-tab="groups">Groups</button>
+      <button class="navbtn" data-tab="ask">Ask</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="side-foot">
+      <button id="themeBtn">Theme</button>
+      <button id="logoutBtn">Sign out</button>
+    </div>
+  </aside>
 
-<div id="overlay"><div id="linkCard">
-  <h2 style="margin:0 0 6px">Link WhatsApp</h2>
-  <div class="meta" id="linkHelp">On your phone: WhatsApp → Settings → Linked devices → Link a device.</div>
-  <div id="linkBody" style="margin-top:14px"></div>
-  <div class="meta" style="margin-top:12px">This app only reads group messages. It never sends anything.</div>
+  <div class="content">
+    <div class="topbar">
+      <h1 id="pageTitle">Feed</h1>
+      <span class="status"><span class="dot" id="dot"></span><span id="statusText">Connecting</span></span>
+    </div>
+    <main>
+      <section class="panel active" id="p-feed">
+        <div class="toolbar">
+          <label class="check"><input type="checkbox" id="onlyRel" checked> Important only</label>
+          <span class="grow"></span><span id="todayCount"></span>
+        </div>
+        <div class="list" id="feedList"></div>
+      </section>
+
+      <section class="panel" id="p-digest">
+        <div class="toolbar"><span class="grow" id="digestInfo"></span><button id="runDigest">Run digest now</button></div>
+        <div class="list" id="digestList"></div>
+      </section>
+
+      <section class="panel" id="p-tasks">
+        <div class="toolbar"><span class="grow">Deadlines and actions found in your groups.</span></div>
+        <div class="list" id="taskList"></div>
+      </section>
+
+      <section class="panel" id="p-groups">
+        <div class="toolbar"><span class="grow">Muted groups are ignored completely. Pinned groups are listed first.</span></div>
+        <div class="list" id="groupList"></div>
+      </section>
+
+      <section class="panel" id="p-ask">
+        <div class="toolbar"><span class="grow">Ask a question about the last 7 days of group messages.</span></div>
+        <div class="askrow"><input type="text" id="q" placeholder="For example: When is the assignment due?" aria-label="Question"><button class="primary" id="askBtn">Ask</button></div>
+        <div class="answer" id="answer"></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="overlay"><div id="linkCard" role="dialog" aria-labelledby="linkTitle">
+  <h2 id="linkTitle">Link WhatsApp</h2>
+  <div class="muted">On your phone, open WhatsApp, then Settings, Linked devices, Link a device.</div>
+  <div id="linkBody" style="margin-top:16px"></div>
+  <div class="muted" style="margin-top:14px">This app only reads group messages. It never sends anything.</div>
 </div></div>
 
 <script>
-const $ = (s, r=document) => r.querySelector(s);
+const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = async (url, opts) => {
   const r = await fetch(url, opts);
   if (r.status === 401) { location.href = '/login'; throw new Error('unauthorized'); }
   return r.json();
 };
-const post = (url, body) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
-const fmt = (t) => { if(!t) return ''; const d=new Date(t), n=new Date(); const same=d.toDateString()===n.toDateString();
-  return same ? d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : d.toLocaleDateString([], {month:'short',day:'numeric'})+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); };
+const post = (url, body) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+const fmt = (t) => {
+  if (!t) return '';
+  const d = new Date(t), same = d.toDateString() === new Date().toDateString();
+  const time = d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  return same ? time : d.toLocaleDateString([], {month:'short', day:'numeric'}) + ', ' + time;
+};
 
-// theme
 const root = document.documentElement;
-root.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-$('#themeBtn').onclick = () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; localStorage.setItem('theme', root.dataset.theme); };
+root.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+$('#themeBtn').onclick = () => { root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('theme', root.dataset.theme); };
 $('#logoutBtn').onclick = async () => { await fetch('/logout', {method:'POST'}); location.href = '/login'; };
 
-// tabs
+const TITLES = {feed:'Feed', digest:'Digests', tasks:'Tasks', groups:'Groups', ask:'Ask'};
 let tab = 'feed';
 $('#tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]'); if (!b) return;
   tab = b.dataset.tab;
-  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.navbtn').forEach(x => x.classList.toggle('active', x === b));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'p-' + tab));
+  $('#pageTitle').textContent = TITLES[tab];
   load(tab);
 });
 
-// ── renderers ──
-const catTag = (c) => c ? `<span class="tag ${esc(c)}">${esc(c)}</span>` : '';
+const cat = (c) => c && c !== 'other' && c !== 'general' ? `<span class="cat ${esc(c)}">${esc(c)}</span>` : '';
+
 async function loadFeed() {
-  const rel = $('#onlyRel').checked ? '&relevant=1' : '';
-  const rows = await api('/api/messages?limit=120' + rel);
+  const rows = await api('/api/messages?limit=120' + ($('#onlyRel').checked ? '&relevant=1' : ''));
   $('#feedList').innerHTML = rows.length ? rows.map(m => `
-    <div class="glass item ${m.relevant ? 'relevant' : 'dim'}">
-      <div class="row"><span class="title grow">${esc(m.chat_name)}</span>${catTag(m.category)}<span class="meta">${fmt(m.ts)}</span></div>
-      <div class="meta">${esc(m.sender_name)}</div>
-      <div class="body">${esc(m.body)}${m.file_name ? `\n📎 ${esc(m.file_name)}` : ''}</div>
-    </div>`).join('') : '<div class="empty">Nothing yet. Important group messages will show up here.</div>';
+    <div class="row ${m.relevant ? 'flag' : 'quiet'}"><div class="grow">
+      <div class="head"><span class="title">${esc(m.chat_name)}</span>${cat(m.category)}<span class="time">${fmt(m.ts)}</span></div>
+      <div class="sub">${esc(m.sender_name)}</div>
+      <div class="body">${esc(m.body)}${m.file_name ? `\nAttachment: ${esc(m.file_name)}` : ''}</div>
+    </div></div>`).join('') : '<div class="empty">No messages yet. Important group messages will appear here.</div>';
 }
 async function loadDigest() {
   const rows = await api('/api/summaries');
   $('#digestList').innerHTML = rows.length ? rows.map(s => `
-    <div class="glass item">
-      <div class="row"><span class="title grow">${esc(s.chat_name)}</span><span class="meta">${s.message_count} msgs · ${fmt(s.created_at)}</span></div>
+    <div class="row"><div class="grow">
+      <div class="head"><span class="title">${esc(s.chat_name)}</span><span class="time">${s.message_count} messages, ${fmt(s.created_at)}</span></div>
       ${s.summary ? `<div class="body">${esc(s.summary)}</div>` : ''}
-      ${(s.highlights||[]).map(h => `<div class="body">• ${esc(h.text)} ${catTag(h.category)}</div>`).join('')}
-    </div>`).join('') : '<div class="empty">No digests yet.</div>';
+      ${(s.highlights || []).map(h => `<div class="body">${cat(h.category)} ${esc(h.text)}</div>`).join('')}
+    </div></div>`).join('') : '<div class="empty">No digests yet.</div>';
 }
 async function loadTasks() {
-  const rows = await api('/api/tasks');
-  const now = Date.now();
+  const rows = await api('/api/tasks'), now = Date.now();
   $('#taskList').innerHTML = rows.length ? rows.map(t => `
-    <div class="glass item ${t.completed ? 'done' : ''}">
-      <div class="row">
-        <input type="checkbox" data-task="${t.id}" ${t.completed ? 'checked' : ''} aria-label="Done">
-        <div class="grow"><div class="text title">${esc(t.text)}</div>
-          <div class="meta">${esc(t.source_group || '')}${t.due_at ? ` · <span class="${!t.completed && t.due_at < now ? 'overdue' : ''}">due ${fmt(t.due_at)}</span>` : t.deadline_text ? ' · ' + esc(t.deadline_text) : ''}</div></div>
-      </div>
-    </div>`).join('') : '<div class="empty">No tasks. Deadlines the AI finds will appear here.</div>';
+    <div class="row ${t.completed ? 'done' : ''}">
+      <input type="checkbox" data-task="${t.id}" ${t.completed ? 'checked' : ''} aria-label="Mark done">
+      <div class="grow"><div class="title">${esc(t.text)}</div>
+        <div class="sub">${esc(t.source_group || '')}${t.due_at ? ` &middot; <span class="${!t.completed && t.due_at < now ? 'overdue' : ''}">Due ${fmt(t.due_at)}</span>` : t.deadline_text ? ' &middot; ' + esc(t.deadline_text) : ''}</div></div>
+    </div>`).join('') : '<div class="empty">No tasks yet.</div>';
 }
 async function loadGroups() {
   const rows = await api('/api/groups');
   $('#groupList').innerHTML = rows.length ? rows.map(g => `
-    <div class="glass item"><div class="row">
-      <div class="grow"><div class="title">${esc(g.name)}</div><div class="meta">${g.recent_count} msgs / 24h · ${g.recent_relevant} important</div></div>
-      <button data-pin="${esc(g.id)}" data-v="${g.pinned ? 0 : 1}">${g.pinned ? '📌 Pinned' : 'Pin'}</button>
-      <button data-mute="${esc(g.id)}" data-v="${g.muted ? 0 : 1}">${g.muted ? '🔇 Muted' : 'Mute'}</button>
-    </div></div>`).join('') : '<div class="empty">Groups appear once WhatsApp is linked.</div>';
+    <div class="row"><div class="grow"><div class="title">${esc(g.name)}</div>
+      <div class="sub">${g.recent_count} messages in 24 hours, ${g.recent_relevant} important</div></div>
+      <div class="actions">
+        <button class="${g.pinned ? 'on' : ''}" data-pin="${esc(g.id)}" data-v="${g.pinned ? 0 : 1}">${g.pinned ? 'Pinned' : 'Pin'}</button>
+        <button class="${g.muted ? 'on' : ''}" data-mute="${esc(g.id)}" data-v="${g.muted ? 0 : 1}">${g.muted ? 'Muted' : 'Mute'}</button>
+      </div></div>`).join('') : '<div class="empty">Groups appear once WhatsApp is linked.</div>';
 }
 function load(t) { ({feed: loadFeed, digest: loadDigest, tasks: loadTasks, groups: loadGroups, ask: () => {}})[t]?.(); }
 
-// ── interactions ──
 $('#onlyRel').onchange = loadFeed;
-$('#taskList').addEventListener('change', async (e) => { const id = e.target.dataset.task; if (id) { await post(`/api/tasks/${id}/done`, {done: e.target.checked}); loadTasks(); } });
+$('#taskList').addEventListener('change', async (e) => {
+  const id = e.target.dataset.task; if (!id) return;
+  await post(`/api/tasks/${id}/done`, {done: e.target.checked}); loadTasks();
+});
 $('#groupList').addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b) return;
   const id = b.dataset.pin || b.dataset.mute; if (!id) return;
   await post('/api/groups/' + encodeURIComponent(id), b.dataset.pin ? {pinned: b.dataset.v === '1'} : {muted: b.dataset.v === '1'});
   loadGroups();
 });
-$('#runDigest').onclick = async () => { $('#runDigest').textContent = 'Running…'; await post('/api/digest/run'); setTimeout(() => { $('#runDigest').textContent = 'Run digest now'; loadDigest(); }, 8000); };
+$('#runDigest').onclick = async () => {
+  const b = $('#runDigest'); b.disabled = true; b.textContent = 'Running';
+  await post('/api/digest/run');
+  setTimeout(() => { b.disabled = false; b.textContent = 'Run digest now'; loadDigest(); }, 8000);
+};
 async function ask() {
   const q = $('#q').value.trim(); if (!q) return;
-  $('#answerBox').style.display = ''; $('#answer').textContent = 'Thinking…';
-  const r = await post('/api/ask', {question: q}); $('#answer').textContent = r.answer;
+  const a = $('#answer'); a.style.display = 'block'; a.textContent = 'Working on it';
+  a.textContent = (await post('/api/ask', {question: q})).answer;
 }
-$('#askBtn').onclick = ask; $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+$('#askBtn').onclick = ask;
+$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
 
-// ── status / link overlay ──
 async function refreshStatus() {
   const s = await api('/api/status');
   $('#dot').classList.toggle('on', s.connected);
-  $('#statusText').textContent = s.connected ? `connected · ${s.groups} groups` : 'not linked';
-  $('#todayCount').textContent = `${s.messagesToday} group msgs today`;
-  $('#digestInfo').textContent = `Digest every ${s.digestEveryMinutes} min` + (s.telegram ? '' : ' · ⚠️ Telegram not configured');
+  $('#statusText').textContent = s.connected ? `Connected, ${s.groups} groups` : 'Not linked';
+  $('#todayCount').textContent = `${s.messagesToday} group messages today`;
+  $('#digestInfo').textContent = `Digest every ${s.digestEveryMinutes} minutes` + (s.telegram ? '' : '. Telegram is not configured.');
   if (!s.connected) showLink(); else $('#overlay').classList.remove('show');
 }
 async function showLink() {
@@ -186,8 +259,8 @@ async function showLink() {
   if (l.connected) { $('#overlay').classList.remove('show'); return; }
   $('#overlay').classList.add('show');
   $('#linkBody').innerHTML =
-    (l.pairingCode ? `<div class="meta">Or link with a code (WhatsApp → Link with phone number instead):</div><div class="code">${esc(l.pairingCode)}</div>` : '') +
-    (l.qr ? `<img src="${l.qr}" alt="WhatsApp QR code">` : '<div class="meta">Waiting for a QR code…</div>');
+    (l.pairingCode ? `<div class="muted">To link with a code instead, choose "Link with phone number" in WhatsApp and enter:</div><div class="code">${esc(l.pairingCode)}</div>` : '') +
+    (l.qr ? `<img src="${l.qr}" alt="WhatsApp QR code">` : '<div class="muted">Waiting for a QR code.</div>');
 }
 
 let ws, wsDelay = 1000;
@@ -196,8 +269,8 @@ function connectWS() {
   ws.onopen = () => { wsDelay = 1000; };
   ws.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
-    if (e.type === 'status') { refreshStatus(); }
-    else if (e.type === 'qr') { showLink(); }
+    if (e.type === 'status') refreshStatus();
+    else if (e.type === 'qr') showLink();
     else if (e.type === 'message' || e.type === 'message_update') { if (tab === 'feed') loadFeed(); }
     else if (e.type === 'digest') { if (tab === 'digest') loadDigest(); }
     else if (e.type === 'tasks_changed') { if (tab === 'tasks') loadTasks(); }

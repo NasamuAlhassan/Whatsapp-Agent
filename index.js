@@ -9,20 +9,20 @@ const log = (...a) => console.log(`[${ts()}]`, ...a);
 async function main() {
   const db = require('./src/db');
   await db.init();
-  log(`✅ Database ready (${config.DATABASE_URL ? 'remote' : 'local file'})`);
+  log(`Database ready (${config.DATABASE_URL ? 'remote' : 'local file'})`);
 
   await require('./src/server').start();
-  log(`✅ Dashboard on http://localhost:${config.PORT}`);
+  log(`Dashboard on http://localhost:${config.PORT}`);
 
   await require('./src/telegram').start();
   require('./src/digest').start();
 
-  if (!config.GROQ_API_KEY) console.warn(`[${ts()}] ⚠️  GROQ_API_KEY not set — using keyword matching only`);
+  if (!config.GROQ_API_KEY) console.warn(`[${ts()}] Warning: GROQ_API_KEY not set. Using keyword matching only.`);
 
   try {
     await require('./src/whatsapp').start();
   } catch (err) {
-    console.error(`[${ts()}] ❌ WhatsApp failed to start: ${err.message}`);
+    console.error(`[${ts()}] WhatsApp failed to start: ${err.message}`);
   }
 }
 
@@ -45,6 +45,6 @@ process.on('unhandledRejection', (err) => console.error(`[${ts()}] unhandledReje
 process.on('uncaughtException', (err) => console.error(`[${ts()}] uncaughtException:`, err && err.stack ? err.stack : err));
 
 main().catch((err) => {
-  console.error(`[${ts()}] ❌ Startup failed: ${err.message}`);
+  console.error(`[${ts()}] Startup failed: ${err.message}`);
   process.exit(1);
 });
