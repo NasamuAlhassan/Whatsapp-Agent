@@ -204,7 +204,7 @@ async function sendDigest(groups, { periodStart, periodEnd, title, note } = {}) 
 
   // Build self-contained sections so a long digest splits cleanly between groups.
   const sections = groups.map((g) => {
-    let s = `\n<b>${esc(g.chatName)}</b>  ${tag(`${g.messageCount} msgs`)}\n`;
+    let s = `\n<b>${esc(g.chatName)}</b>  ${tag(`${g.messageCount} msg${g.messageCount === 1 ? '' : 's'}`)}\n`;
     if (g.summary) s += `${esc(g.summary)}\n`;
     const lines = [
       ...(g.highlights || []).map((h) => `<b>${(LABEL[h.category] || 'NOTICE').charAt(0) + (LABEL[h.category] || 'NOTICE').slice(1).toLowerCase()}</b>  ${esc(h.text)}${h.sender ? `  ·  <i>${esc(h.sender)}</i>` : ''}`),
